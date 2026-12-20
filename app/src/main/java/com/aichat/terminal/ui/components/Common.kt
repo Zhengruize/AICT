@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
@@ -65,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +80,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,6 +106,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -607,6 +612,7 @@ private fun ToolRunCard(run: ToolRun, streaming: Boolean) {
             }
         }
         "view-assets" -> ViewAssetCard(run, streaming)
+        "run_js" -> CodeRunCard(run, streaming)
         "draft", "read_draft", "edit_draft", "add_assets", "reply" -> WorkflowToolCard(run, streaming)
         else -> ToolStatusCard(
             icon = Icons.Default.Description,
@@ -628,6 +634,7 @@ private fun toolIcon(name: String) = when (name) {
     "edit_draft" -> Icons.Default.Description
     "add_assets" -> Icons.Default.Image
     "reply" -> Icons.Default.Send
+    "run_js" -> Icons.Default.Calculate
     else -> Icons.Default.Description
 }
 
@@ -642,6 +649,7 @@ private fun toolTitle(name: String) = when (name) {
     "edit_draft" -> "改草稿"
     "add_assets" -> "加入素材"
     "reply" -> "给出答复"
+    "run_js" -> "运行 JS 计算"
     else -> name
 }
 
@@ -949,6 +957,65 @@ private fun WorkflowToolCard(run: ToolRun, streaming: Boolean) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+/** run_js 计算器工具卡片：默认折叠，展开查看代码与执行输出。 */
+@Composable
+private fun CodeRunCard(run: ToolRun, streaming: Boolean) {
+    var expanded by remember(run.id) { mutableStateOf(false) }
+    val args = remember(run.arguments) {
+        runCatching { parseArgs(run.arguments) }.getOrDefault(kotlinx.serialization.json.JsonObject(emptyMap()))
+    }
+    val code = args.rawStr("code").trim()
+    val rawResult = run.resultText.trim()
+    val output = if (rawResult.startsWith("JS 执行结果")) {
+        rawResult.removePrefix("JS 执行结果").trimStart('：', ':', '\n', ' ', '\t').trim()
+    } else {
+        rawResult
+    }
+    val subtitle = when {
+        run.status == "error" -> run.error ?: "执行失败"
+        run.status == "running" || streaming -> "正在执行 JS…"
+        else -> "执行完成" + output.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { " · " + it.take(60) }.orEmpty()
+    }
+    val detail = buildString {
+        if (code.isNotBlank()) {
+            append("代码：\n").append(code).append("\n\n")
+        }
+        append("输出：\n").append(output.ifBlank { "（无输出）" })
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            CollapsibleToolHeader(
+                icon = Icons.Default.Calculate,
+                iconTint = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                title = toolTitle(run.name),
+                subtitle = subtitle,
+                subtitleIsError = run.status == "error",
+                expanded = expanded,
+                running = run.status == "running",
+                onToggle = { expanded = !expanded },
+            )
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 )
@@ -1309,22 +1376,66 @@ fun TextInputDialog(
     label: String = "",
     placeholder: String = "",
     confirmLabel: String = "保存",
+    numeric: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    onAiGenerate: (suspend () -> Result<String>)? = null,
 ) {
     var value by remember { mutableStateOf(initial) }
+    var generating by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = if (label.isNotBlank()) ({ Text(label) }) else null,
-                placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = if (label.isNotBlank()) ({ Text(label) }) else null,
+                    placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder) }) else null,
+                    singleLine = true,
+                    keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (onAiGenerate != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                if (generating) return@TextButton
+                                generating = true
+                                aiError = null
+                                scope.launch {
+                                    onAiGenerate().fold(
+                                        onSuccess = { value = it },
+                                        onFailure = { aiError = it.message ?: "生成失败" },
+                                    )
+                                    generating = false
+                                }
+                            },
+                            enabled = !generating,
+                        ) {
+                            if (generating) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(if (generating) "生成中…" else "AI 生成")
+                        }
+                    }
+                    aiError?.let {
+                        Text(
+                            text = "AI 生成失败：$it",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
         },
         confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

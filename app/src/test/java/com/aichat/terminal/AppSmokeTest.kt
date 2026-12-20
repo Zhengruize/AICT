@@ -168,14 +168,29 @@ class AppSmokeTest {
         val chatCalls = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/chat/completions") { ex ->
-            val callIndex = chatCalls.incrementAndGet()
             val bodyText = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "text/event-stream")
+            ex.sendResponseHeaders(200, 0)
+            if (bodyText.contains("请为以下对话生成一个会话标题")) {
+                // AI 自动生成会话标题的附加请求：不计入主流程轮次
+                val titleChunks = listOf(
+                    """{"choices":[{"delta":{"content":"测试会话标题"}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                    "[DONE]",
+                )
+                ex.responseBody.use { out ->
+                    for (c in titleChunks) {
+                        out.write(("data: " + c + "\n\n").toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+                return@createContext
+            }
+            val callIndex = chatCalls.incrementAndGet()
             // 每次提问走两轮：第一轮 draft 打草稿（同时输出思考与过程文字），第二轮 reply 发布答复
             val group = (callIndex - 1) / 2
             val step = (callIndex - 1) % 2
             if (step == 0) received.set(bodyText)
-            ex.responseHeaders.add("Content-Type", "text/event-stream")
-            ex.sendResponseHeaders(200, 0)
             val answer = if (group == 0) "你好，这是测试回复。" else "这是分支回复。"
             val chunks: List<String> = if (step == 0) {
                 val draftArgs = buildJsonObject { put("content", answer) }.toString()
@@ -236,6 +251,8 @@ class AppSmokeTest {
             waitText("这是测试回复。", timeout = 15_000)
             waitText("共 20 tokens", timeout = 15_000)
             waitText("思考过程", timeout = 8_000)
+            // 首次提问结束后自动由 AI 生成会话标题，应更新到会话标题栏
+            waitText("测试会话标题", timeout = 10_000)
 
             // 校验服务端收到的请求：模型、已保存的 temperature、用户消息
             val body = Json.parseToJsonElement(received.get()).jsonObject

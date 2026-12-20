@@ -3,6 +3,7 @@ package com.aichat.terminal.tools
 import com.aichat.terminal.data.AppSettings
 import com.aichat.terminal.data.ModelConfig
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.data.ToolCallMode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,6 +27,7 @@ object Tooling {
     const val DRAW_CHART = "draw-chart"
     const val DRAW_FLOW = "draw-flow"
     const val VIEW_ASSETS = "view-assets"
+    const val RUN_JS = "run_js"
 
     // 草稿工作流工具
     const val DRAFT = "draft"
@@ -42,18 +44,23 @@ object Tooling {
         searchAvailable: Boolean,
     ): List<ToolSpec> {
         val list = ArrayList<ToolSpec>()
-        if (settings.searchMode != SearchMode.OFF && searchAvailable) {
-            list.add(websearchSpec())
+        val jsOnly = settings.toolCallMode == ToolCallMode.JS_ONLY
+        // 仅 JS 调用模式：常规工具不直接下发给模型，只能通过 run_js 内的 aict SDK 调用
+        if (!jsOnly) {
+            if (settings.searchMode != SearchMode.OFF && searchAvailable) {
+                list.add(websearchSpec())
+            }
+            if (settings.toolDrawSvg) list.add(drawSvgSpec())
+            if (settings.toolDrawChart) list.add(drawChartSpec())
+            if (settings.toolDrawFlow) list.add(drawFlowSpec())
+            val hasVisualTool = settings.toolDrawSvg || settings.toolDrawChart || settings.toolDrawFlow
+            if (settings.toolViewAssets && hasVisualTool && model.vision) {
+                list.add(viewAssetsSpec())
+            }
         }
-        if (settings.toolDrawSvg) list.add(drawSvgSpec())
-        if (settings.toolDrawChart) list.add(drawChartSpec())
-        if (settings.toolDrawFlow) list.add(drawFlowSpec())
-        val hasVisualTool = settings.toolDrawSvg || settings.toolDrawChart || settings.toolDrawFlow
-        if (settings.toolViewAssets && hasVisualTool && model.vision) {
-            list.add(viewAssetsSpec())
-        }
-        // 只要启用了任意工具，就附带完整的草稿 → 答复工作流
-        if (list.isNotEmpty()) {
+        if (settings.toolRunJs) list.add(runJsSpec())
+        // 一般调用模式下，只要启用了任意工具，就附带完整的草稿 → 答复工作流
+        if (!jsOnly && list.isNotEmpty()) {
             list.add(draftSpec())
             list.add(readDraftSpec())
             list.add(editDraftSpec())
@@ -63,12 +70,51 @@ object Tooling {
         return list
     }
 
-    fun guidance(tools: List<ToolSpec>): String {
+    /**
+     * run_js 内 aict SDK 允许调用的工具集合，随会话工具开关变化：
+     * 绘图工具按会话开关暴露，草稿工作流在启用了任意工具时自动附带；
+     * websearch / view-assets 不在 SDK 内；仅一般调用模式下不安装 SDK。
+     */
+    fun sdkToolNames(
+        settings: AppSettings,
+        model: ModelConfig,
+        searchAvailable: Boolean,
+    ): Set<String> {
+        val names = LinkedHashSet<String>()
+        if (settings.toolCallMode == ToolCallMode.DIRECT_ONLY) return names
+        if (settings.toolDrawSvg) names.add(DRAW_SVG)
+        if (settings.toolDrawChart) names.add(DRAW_CHART)
+        if (settings.toolDrawFlow) names.add(DRAW_FLOW)
+        if (specs(settings, model, searchAvailable).isNotEmpty()) names.addAll(WORKFLOW_TOOLS)
+        return names
+    }
+
+    private val SDK_METHOD_DOCS = linkedMapOf(
+        DRAW_SVG to "aict.drawSvg({svg, title?, description?})（也可直接传 SVG 字符串）",
+        DRAW_CHART to "aict.drawChart({chart_type, labels, series, ...})",
+        DRAW_FLOW to "aict.drawFlow({nodes, edges, ...})",
+        DRAFT to "aict.draft({content})（也可直接传字符串）",
+        READ_DRAFT to "aict.readDraft()",
+        EDIT_DRAFT to "aict.editDraft({old_string, new_string, replace_all?})",
+        ADD_ASSETS to "aict.addAssets({asset_id, above?, below?})",
+        REPLY to "aict.reply()",
+    )
+
+    fun guidance(
+        tools: List<ToolSpec>,
+        sdkEnabled: Boolean = true,
+        sdkTools: Set<String> = emptySet(),
+    ): String {
         if (tools.isEmpty()) return ""
         val names = tools.map { it.name }
+        val sdkActive = sdkEnabled && RUN_JS in names && sdkTools.isNotEmpty()
+        val sdkOnly = sdkActive && REPLY !in names
         val sb = StringBuilder()
         sb.append("【工具使用说明】\n")
         sb.append("你可以调用以下工具来更好地完成任务：${names.joinToString("、")}。\n")
+        if (sdkOnly) {
+            sb.append("- 本会话只允许通过 JS 调用工具：请调用 run_js，并在脚本里使用全局对象 aict 的 SDK 方法完成绘图与草稿工作流；其它工具不会直接提供。\n")
+        }
         if (WEBSEARCH in names) {
             sb.append("- 当问题涉及最新信息、实时数据、具体事实或你不确定的内容时，调用 websearch 检索；回答中可用 [1] [2] 标注来源。\n")
         }
@@ -84,6 +130,13 @@ object Tooling {
         if (VIEW_ASSETS in names) {
             sb.append("- 绘图后如需确认渲染效果（文字是否重叠、布局是否合理），调用 view-assets 查看图片，再决定是否用相同 asset_id 重新绘制替换或继续回答。\n")
         }
+        if (RUN_JS in names) {
+            sb.append("- run_js 是你的计算器：遇到复杂数值计算、大数/小数精度、幂与开方、统计汇总、日期换算、枚举验证、需要精确结果或心算没把握的问题时，优先调用 run_js 执行 JavaScript，不要靠心算硬想。代码里用 print() / console.log() 输出结果，或把结果写成最后一个表达式；可用 Math、JSON、BigInt、Date 等标准对象。单次最长 10 秒，不能访问网络/文件/Java，输出上限约 8000 字符。\n")
+        }
+        if (sdkActive) {
+            val docs = SDK_METHOD_DOCS.filterKeys { it in sdkTools }.values.joinToString("、")
+            sb.append("- run_js 内提供全局 SDK 对象 aict，参数与直接调用对应工具相同，返回值就是该工具的结果文本（失败时抛出 Error）：$docs。适合「用 JS 先算出数据/坐标，再直接生成 SVG / 图表 / 流程图」而不手抄参数，也可在同一次 run_js 里完成草稿 → 插图 → 发布；素材编号与直接调用共用同一套规则（如 svg_003_01、chart_003_02）。示例：const pts = xs.map(x => (x * 40 + 200) + ',' + (200 - x * x * 8)).join(' '); print(aict.drawSvg({ title: 'y = x²', svg: `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><polyline points=\"\${pts}\" fill=\"none\" stroke=\"#e53935\"/></svg>` }));。注意：websearch 与 view-assets 不能在 run_js 内调用。\n")
+        }
         if (REPLY in names) {
             sb.append("\n【答复工作流（必须严格遵守）】\n")
             sb.append("- 最终展示给用户的答复只能通过 reply 工具发布。调用 reply 之前你输出的普通文字不会直接作为答复展示（只会作为折叠的过程记录）。\n")
@@ -91,6 +144,12 @@ object Tooling {
             sb.append("- 即使不需要素材，也必须先调用 draft 写完整答复，再调用 reply 发布；不要跳过 reply，否则本轮会被判定为错误。\n")
             sb.append("- draft 的内容就是最终展示给用户的正式答复，请写成完整成品，不要写“我将……”“下面我来……”之类过程描述。\n")
             sb.append("- 素材编号形如 svg_001_01 / chart_002_01 / flow_004_03（前缀_轮数_本轮第几个），由绘图工具返回。add_assets 需要提供 asset_id 与位置上下文：above（插入点紧邻的上文原文）和/或 below（插入点紧邻的下文原文），至少提供一个；不要自己手写素材引用语法。\n")
+        } else if (sdkOnly) {
+            sb.append("\n【答复工作流（必须严格遵守，全部通过 run_js 内的 aict SDK）】\n")
+            sb.append("- 工具只能通过 run_js 内的 aict 调用：用 aict.drawSvg / aict.drawChart / aict.drawFlow 准备素材，aict.draft({content}) 写入完整草稿，aict.addAssets({asset_id, above?, below?}) 插入素材，需要时 aict.readDraft() / aict.editDraft({old_string, new_string, replace_all?})，最后必须调用 aict.reply() 发布草稿。\n")
+            sb.append("- aict.reply() 之后本轮立即结束，不要再输出任何内容；没有通过 aict.reply() 发布草稿就结束本轮会被判定为错误。\n")
+            sb.append("- 即使不需要素材，也必须先 aict.draft 写完整答复，再 aict.reply 发布；草稿内容就是最终展示给用户的正式答复（Markdown 正式稿，不要手写图片语法）。\n")
+            sb.append("- 可以在同一次 run_js 里完成「计算 → 生成素材 → 打草稿 → 插素材 → 发布」，用 print() 输出返回结果便于检查素材编号。\n")
         }
         sb.append("- 不要在回复中暴露工具参数 JSON；用自然语言结合图片说明。\n")
         return sb.toString()
@@ -240,6 +299,21 @@ object Tooling {
                 }
             }
             put("required", buildJsonArray { add(JsonPrimitive("asset_id")) })
+        },
+    )
+
+    private fun runJsSpec() = ToolSpec(
+        name = RUN_JS,
+        description = "执行一段 JavaScript（内置 Rhino 引擎）并把输出返回给你，作为精确计算器使用；同时提供 aict SDK（aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply），参数与对应工具一致、返回同一份结果文本，可以直接把计算出的坐标/数据拼进 SVG 或生成图表，无需手抄参数。用 print() / console.log() 输出，或把最后一个表达式作为结果返回；支持 Math、JSON、BigInt、Date、数组与对象；不能访问网络、文件或 Java 类，单次最长 10 秒。",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("code") {
+                    put("type", "string")
+                    put("description", "要执行的 JavaScript 代码（ES6）。例如：print(1234567 * 89)；或 last = [...]; last 作为最后一个表达式自动返回。输出为纯文本，不要依赖外部库。")
+                }
+            }
+            put("required", buildJsonArray { add(JsonPrimitive("code")) })
         },
     )
 

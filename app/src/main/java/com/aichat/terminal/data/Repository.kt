@@ -120,6 +120,13 @@ class Repository(context: Context) {
                     systemPrompt = s.systemPrompt,
                     createdAt = s.createdAt,
                     updatedAt = s.updatedAt,
+                    searchMode = s.searchMode,
+                    toolDrawSvg = s.toolDrawSvg,
+                    toolDrawChart = s.toolDrawChart,
+                    toolDrawFlow = s.toolDrawFlow,
+                    toolViewAssets = s.toolViewAssets,
+                    toolRunJs = s.toolRunJs,
+                    toolCallMode = s.toolCallMode,
                     messages = s.messages.map { m ->
                         ExportMessage(
                             id = m.id,
@@ -202,6 +209,13 @@ class Repository(context: Context) {
             createdAt = e.createdAt,
             updatedAt = e.updatedAt,
             messages = msgs,
+            searchMode = e.searchMode,
+            toolDrawSvg = e.toolDrawSvg,
+            toolDrawChart = e.toolDrawChart,
+            toolDrawFlow = e.toolDrawFlow,
+            toolViewAssets = e.toolViewAssets,
+            toolRunJs = e.toolRunJs,
+            toolCallMode = e.toolCallMode,
         )
         saveSession(s)
         return s

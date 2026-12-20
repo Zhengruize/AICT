@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.sun.net.httpserver.HttpServer
@@ -88,11 +89,26 @@ class WebSearchSmokeTest {
             ex.responseBody.use { it.write(bytes) }
         }
         server.createContext("/v1/chat/completions") { ex ->
-            val n = chatCalls.incrementAndGet()
             val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            if (n == 1) chatRequest.set(body)
             ex.responseHeaders.add("Content-Type", "text/event-stream")
             ex.sendResponseHeaders(200, 0)
+            if (body.contains("请为以下对话生成一个会话标题")) {
+                // AI 自动生成会话标题的附加请求：不计入主流程轮次
+                val titleChunks = listOf(
+                    """{"choices":[{"delta":{"content":"今日新闻摘要"}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                    "[DONE]",
+                )
+                ex.responseBody.use { out ->
+                    for (c in titleChunks) {
+                        out.write(("data: " + c + "\n\n").toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+                return@createContext
+            }
+            val n = chatCalls.incrementAndGet()
+            if (n == 1) chatRequest.set(body)
             // 走新工作流：第一轮调用 draft 写草稿，第二轮调用 reply 发布
             val draftArgs = buildJsonObject { put("content", "这是带搜索的回答。") }.toString()
             val chunks = if (n == 1) {
@@ -126,8 +142,12 @@ class WebSearchSmokeTest {
             // 0. 设置中改搜索端点（在设置里切换搜索服务，聊天页不再切换服务）
             clickExact("设置")
             waitText("搜索服务")
-            clickFirst("搜索服务")
-            waitText("DeepSeek 搜索")
+            // 设置页较长，先滚动到「搜索服务」入口卡片再点击
+            rule.onNode(hasText("搜索服务") and hasClickAction()).performScrollTo().performClick()
+            rule.waitForIdle()
+            rule.waitUntil(timeoutMillis = 10_000) {
+                rule.onAllNodes(hasText("编辑参数") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+            }
             rule.onAllNodes(hasText("编辑参数") and hasClickAction())[0].performClick()
             rule.waitForIdle()
             waitText("编辑搜索服务")

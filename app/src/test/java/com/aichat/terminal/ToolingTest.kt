@@ -3,6 +3,7 @@ package com.aichat.terminal
 import com.aichat.terminal.data.AppSettings
 import com.aichat.terminal.data.ModelConfig
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.data.ToolCallMode
 import com.aichat.terminal.tools.AssetRefs
 import com.aichat.terminal.tools.ChartSeries
 import com.aichat.terminal.tools.ChartSpec
@@ -27,7 +28,7 @@ class ToolingTest {
         val textOnly = ModelConfig(id = "t", vision = false)
 
         val all = names(AppSettings(searchMode = SearchMode.AUTO), vision, true)
-        assertTrue(all.containsAll(listOf("websearch", "draw-svg", "draw-chart", "draw-flow", "view-assets")))
+        assertTrue(all.containsAll(listOf("websearch", "draw-svg", "draw-chart", "draw-flow", "view-assets", "run_js")))
         assertTrue(all.containsAll(listOf("draft", "read_draft", "edit_draft", "add_assets", "reply")))
 
         // 禁止搜索 → 不提供 websearch
@@ -50,12 +51,14 @@ class ToolingTest {
             toolDrawChart = false,
             toolDrawFlow = true,
             toolViewAssets = true,
+            toolRunJs = false,
         )
         val customNames = names(custom, vision, true)
         assertFalse("draw-svg" in customNames)
         assertFalse("draw-chart" in customNames)
         assertTrue("draw-flow" in customNames)
         assertTrue("view-assets" in customNames)
+        assertFalse("run_js" in customNames)
 
         // 指导语只包含已启用的工具
         val guidance = Tooling.guidance(Tooling.specs(custom, vision, true))
@@ -63,7 +66,25 @@ class ToolingTest {
         assertFalse(guidance.contains("draw-svg"))
         assertTrue(guidance.contains("reply"))
         assertTrue(guidance.contains("add_assets"))
+        assertFalse(guidance.contains("run_js"))
         assertTrue(Tooling.guidance(emptyList()).isEmpty())
+
+        // 仅开启 run_js：计算器可用，且仍附带草稿工作流
+        val calculatorOnly = AppSettings(
+            searchMode = SearchMode.OFF,
+            toolDrawSvg = false,
+            toolDrawChart = false,
+            toolDrawFlow = false,
+            toolViewAssets = false,
+            toolRunJs = true,
+        )
+        val calcNames = names(calculatorOnly, textOnly, false)
+        assertTrue("run_js" in calcNames)
+        assertTrue("draft" in calcNames)
+        assertTrue("reply" in calcNames)
+        val calcGuidance = Tooling.guidance(Tooling.specs(calculatorOnly, textOnly, false))
+        assertTrue(calcGuidance.contains("run_js"))
+        assertTrue(calcGuidance.contains("计算"))
 
         // 所有工具关闭 → 连草稿工作流工具也不提供，退回普通对话
         val none = AppSettings(
@@ -72,6 +93,7 @@ class ToolingTest {
             toolDrawChart = false,
             toolDrawFlow = false,
             toolViewAssets = false,
+            toolRunJs = false,
         )
         assertTrue(names(none, vision, false).isEmpty())
     }
@@ -152,5 +174,51 @@ class ToolingTest {
                 FlowSpec("", "TD", listOf(FlowNode("a", "A"), FlowNode("a", "B")), emptyList()),
             ).isFailure,
         )
+    }
+
+    @Test
+    fun toolCallModesControlExposureAndSdk() {
+        val vision = ModelConfig(id = "v", vision = true)
+
+        // 仅 JS 调用：只下发 run_js；绘图与草稿工作流只能通过 SDK 调用
+        val jsOnly = AppSettings(searchMode = SearchMode.AUTO, toolCallMode = ToolCallMode.JS_ONLY)
+        val jsSpecs = Tooling.specs(jsOnly, vision, true)
+        assertEquals(listOf("run_js"), jsSpecs.map { it.name })
+        val jsSdk = Tooling.sdkToolNames(jsOnly, vision, true)
+        assertTrue(
+            jsSdk.containsAll(
+                listOf("draw-svg", "draw-chart", "draw-flow", "draft", "read_draft", "edit_draft", "add_assets", "reply"),
+            ),
+        )
+        assertFalse("websearch" in jsSdk)
+        assertFalse("view-assets" in jsSdk)
+        val jsGuidance = Tooling.guidance(jsSpecs, sdkEnabled = true, sdkTools = jsSdk)
+        assertTrue(jsGuidance.contains("aict SDK"))
+        assertTrue(jsGuidance.contains("全部通过 run_js 内的 aict SDK"))
+        assertFalse(jsGuidance.contains("调用 websearch 检索"))
+        // 关闭 run_js 后没有可直接调用的工具 → 退回普通对话
+        assertTrue(Tooling.specs(jsOnly.copy(toolRunJs = false), vision, true).isEmpty())
+        // SDK 随工具开关收缩
+        val noSvg = Tooling.sdkToolNames(jsOnly.copy(toolDrawSvg = false, toolDrawChart = false), vision, true)
+        assertFalse("draw-svg" in noSvg)
+        assertTrue("draw-flow" in noSvg)
+
+        // 仅一般调用：直接工具照常下发，但不提供 SDK
+        val directOnly = AppSettings(searchMode = SearchMode.AUTO, toolCallMode = ToolCallMode.DIRECT_ONLY)
+        val directNames = names(directOnly, vision, true)
+        assertTrue(directNames.containsAll(listOf("websearch", "draw-svg", "run_js", "draft", "reply")))
+        assertTrue(Tooling.sdkToolNames(directOnly, vision, true).isEmpty())
+        val directGuidance = Tooling.guidance(
+            Tooling.specs(directOnly, vision, true),
+            sdkEnabled = false,
+            sdkTools = emptySet(),
+        )
+        assertFalse(directGuidance.contains("aict"))
+        assertTrue(directGuidance.contains("答复工作流"))
+
+        // 两者皆允许（默认）：直接工具与 SDK 同时可用
+        val both = AppSettings(toolCallMode = ToolCallMode.BOTH)
+        assertTrue(names(both, vision, true).containsAll(listOf("draw-svg", "run_js", "reply")))
+        assertTrue(Tooling.sdkToolNames(both, vision, true).contains("draw-chart"))
     }
 }

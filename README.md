@@ -1,9 +1,9 @@
 # AI Chat Terminal（Aict）
 
-Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
+Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **2.0.1** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -49,13 +49,15 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **整轮合并展示**：同一用户消息后的所有工具循环合并为一条助手消息，只显示一个头像；整轮结束后统一显示一次 token 合计、复制、重新生成与模型名
 - **按执行顺序展示**：搜索卡片 → 思考过程 → 过程文字 → 工具卡片（按调用顺序）→ 最终答复正文
 - 多会话管理、重命名、清空、删除；全局 + 会话级系统提示词
+- **AI 生成会话标题**：全局设置「对话」中可开关「要求 AI 生成会话标题」，开启后首次提问结束自动生成简短标题；重命名会话对话框内也可手动点击「AI 生成」
 - 导出 / 导入 JSON（含思考过程、Token、附件、搜索来源、工具调用记录与生成的图表资产）
 - 错误处理：HTTP 错误、网络错误、协议不支持等显示在消息气泡并可重试
 - **长按用户消息 → 编辑并创建分支**：弹出底部编辑面板，确认后新建「分支 · …」会话，复制该消息之前的全部历史与系统提示词，用修改后的消息重新提问；原会话不变
 - **长按回复消息 → 选择 / 全选复制**：回复正文处于可选中状态（系统选择手柄 / 工具栏），下方也有一键复制按钮
 
 ### 联网搜索（作为工具，不再强制）
-- 输入栏上方只有一个 **搜索模式** 选择框（`搜索：禁止 / 按需 / 强制`），点击可切换：
+- **搜索模式、工具开关与调用方式按会话独立设置**：输入栏上方有 `搜索：禁止 / 按需 / 强制`、`工具：全部 / n/5 / 关闭` 与 `调用：两者 / 仅 JS / 仅一般` 三个下拉框（工具下拉框内复选 `run_js` / `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`），仅作用于当前会话；全局设置中只保留搜索服务与 Key 管理
+- **搜索模式**选择框可切换：
   - **禁止**：不提供 `websearch` 工具，也不自动搜索
   - **按需（默认）**：把 `websearch` 作为工具提供给模型，模型在需要最新信息时自行调用（工具调用循环自动执行并回传结果）
   - **强制**：每次提问先按最新用户消息搜索，把结果注入 system prompt 再让模型回答
@@ -67,7 +69,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - 搜索结果显示为可折叠来源卡片（标题 / 站点 / 日期 / 摘要，点击用浏览器打开）
 
 ### 工具调用（Function Calling / Tool Use）
-三种协议均支持工具调用（Chat：`tools` + `tool_calls` + `role=tool`；Responses：`function_call` / `function_call_output`；Anthropic：`tool_use` / `tool_result`），并带多轮自动循环（最多 8 轮，可停止）。
+三种协议均支持工具调用（Chat：`tools` + `tool_calls` + `role=tool`；Responses：`function_call` / `function_call_output`；Anthropic：`tool_use` / `tool_result`），并带多轮自动循环（可随时停止；默认每次提问最多 20 轮，可在「设置 → 工具调用」中调整为 1–100 轮；达到上限会停止并在消息中提示）。
 
 | 工具 | 说明 |
 |---|---|
@@ -76,13 +78,21 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 | `draw-chart` | 结构化数据绘制 `bar` / `line` / `area` / `pie` / `doughnut` 图表（自动生成 SVG：坐标轴、网格、图例、数值刻度、中文字体） |
 | `draw-flow` | 节点 + 连线自动分层布局绘制流程图 / 框图 / 架构图（TD / LR，支持 box / round / diamond / circle / start / end 与连线标签） |
 | `view-assets` | 将已生成的图片渲染为 PNG，作为视觉输入回传给**支持视觉的模型**，用于检查排版与改进；非视觉模型不会获得该工具 |
+| `run_js` | 内置 Rhino JavaScript 引擎（解释模式）充当计算器：让模型执行 JS 做复杂数值计算、统计、验证；用 `print()` / `console.log()` 输出或返回最后一个表达式；支持 `Math` / `JSON` / `BigInt` / `Date`；单次 10 秒超时、输出上限 8000 字符，不能访问网络、文件或 Java 类 |
 | `draft` | 打草稿：写入完整 Markdown 草稿；草稿已存在时再次调用直接覆盖 |
 | `read_draft` | 读取当前草稿全文 |
 | `edit_draft` | 修改草稿（仅草稿存在时可用）：按 `old_string` / `new_string` 精确匹配替换，默认要求唯一匹配，可设 `replace_all` |
 | `add_assets` | 把素材按编号与上下文（`above` 上文 / `below` 下文，至少一个）插入草稿指定位置 |
 | `reply` | 把当前草稿直接作为正式答复发布，调用后本轮工具循环立即结束 |
 
-- 在「设置 → 工具」中可单独开关 `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`，不开启的工具不会发送给模型；只要启用任一工具，就会自动附带 5 个草稿工作流工具，全部关闭则退回普通对话
+- **run_js 内置 SDK**：脚本中可用的全局对象 `aict` 把现有工具封装成同步方法，参数与直接调用对应工具相同、返回值就是该工具的结果文本（失败抛 `Error`）：`aict.drawSvg({svg, title?, description?})`、`aict.drawChart({chart_type, labels, series, ...})`、`aict.drawFlow({nodes, edges, ...})`、`aict.draft({content})`、`aict.readDraft()`、`aict.editDraft({old_string, new_string, replace_all?})`、`aict.addAssets({asset_id, above?, below?})`、`aict.reply()`（兼容 snake_case 别名）；`websearch` 与 `view-assets` 不能在 `run_js` 内调用。SDK 调用与直接调用共用同一套工具实现和素材编号规则（同一轮内多个素材按生成顺序递增），例如在 JS 里算出函数坐标后直接拼进 SVG 并调用 `aict.drawSvg`；SDK 生成的素材同样会出现在消息工具卡片中、可用于 `add_assets` / `view-assets`
+- 每个会话在输入栏的「工具」下拉框中复选启用 `run_js` / `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`（不开启的工具不会发送给模型）；只要启用任一工具，就会自动附带 5 个草稿工作流工具，全部关闭且搜索禁止则退回普通对话
+- **工具调用方式（会话级）**：输入栏 `调用` 下拉框可切换三种模式——
+  - **两者皆允许（默认）**：工具既可被直接调用，也可在 `run_js` 内通过 `aict` SDK 调用
+  - **仅 JS 调用**：只下发 `run_js` 一个工具；`websearch` / `view-assets` 不可用（无 SDK 等价物），绘图与草稿工作流只能经 `aict` 调用；提示词会强制「一次或多次 run_js 内通过 aict.draft → aict.reply 发布」
+  - **仅一般调用**：常规工具照常下发，`run_js` 仅作计算器，不安装 `aict` SDK
+  - SDK 可调用的工具随本会话的工具开关收缩（关闭 `draw-svg` 后 `aict.drawSvg` 也会报「未启用」）；切换方式随会话保存并支持导出 / 导入、分支继承
+- **最大工具调用轮次**：全局设置「工具调用」中可调整（1–100，默认 20），达到上限后停止当前轮的工具循环并提示调整位置；输入栏「工具」下拉框底部也会显示当前上限
 - **素材编号**：`前缀_轮数_本轮第几个`，如 `svg_001_01`、`chart_002_01`、`flow_004_03`；轮数在整个会话内累计（每条助手消息对应一次模型调用），本轮序号从 `01` 起按成功生成的素材递增
 - **草稿工作流**：系统提示要求「先做素材 → `draft` 打草稿 → `add_assets` 插入素材 → 需要时 `read_draft` / `edit_draft` → `reply` 发布」；`reply` 之前的普通输出只作为折叠的「过程文字」，未调用 `reply` 结束本轮会直接报错
 - **默认折叠**：所有工具卡片（绘图、查看图片、草稿、读/改草稿、加入素材、给出答复）与过程文字卡片默认折叠，点击展开；展开绘图卡片时才渲染图片
@@ -95,6 +105,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **自定义主题色**：「设置 → 外观」开启后可选择预设色板或输入 `#RRGGBB`，根据所选主色派生整套 Material 3 配色（主色 / 容器 / 次级 / 第三色）
 - 已移除旧「终端 CRT」主题
 - 中文界面，边到边显示，底部导航：对话 / 提供商 / 设置
+- 「设置 → 关于」只保留一张入口卡片，点击进入关于子页面查看协议、工具、存储与隐私说明
 - 自适应图标（`>_` 终端提示符）
 
 ### 隐私与存储
@@ -110,11 +121,13 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 1. 安装 APK，打开应用。
 2. 点击「新对话」→「去配置」，或切到「提供商」点击预置 **Agnes CN / DeepSeek** 填入 API Key 并保存。
 3. 会话页顶部模型名可切换模型；右上角图标调整模型参数。
-4. 输入框左侧 `+` 添加附件；上方 `搜索：禁止 / 按需 / 强制` 切换联网搜索模式。
+4. 输入框左侧 `+` 添加附件；上方 `搜索：禁止 / 按需 / 强制` 切换本会话搜索模式，`工具` 下拉框复选本会话启用的工具（含 `run_js` 计算器），`调用：两者 / 仅 JS / 仅一般` 选择工具调用方式。
 5. 「设置」：
    - 外观：主题模式、动态取色、自定义主题色
-   - 联网搜索：管理并切换当前搜索服务、搜索模式说明
-   - 工具：开关 `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`
+   - 对话：全局系统提示词、要求 AI 生成会话标题
+   - 工具调用：最大工具调用轮次（1–100，默认 20）
+   - 联网搜索：管理并切换当前搜索服务与 API Key（搜索模式已移至各会话输入栏）
+   - 关于：点击进入子页面查看说明
 
 ---
 
@@ -130,16 +143,17 @@ AIChatTerminal/
 │   ├── net/SearchClient.kt      DeepSeek 搜索 / Tavily
 │   ├── tools/SvgRenderer.kt     AndroidSVG 校验 / 渲染 PNG
 │   ├── tools/Diagrams.kt        图表与流程图 SVG 生成器
+│   ├── tools/JsRunner.kt        run_js 的 Rhino 沙箱执行器 + aict SDK 桥
 │   ├── tools/Tooling.kt         工具定义（JSON Schema）、系统提示与参数解析
 │   ├── util/Media.kt            图片压缩、文件导入、WAV 录音、缩略图
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
-├── app/src/test/                39 个测试
+├── app/src/test/                54 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
 
 - 工具链：JDK 17+（编译目标 Java 17）；**运行单元测试需 JDK 21**（LaTeX 渲染库以 Java 21 字节码发布）；Android SDK Platform 37.2、Build-Tools 37.0.0、Gradle 9.8.2、AGP 9.5.3、Kotlin 2.5.0
-- 主要依赖：Compose BOM 2026.12.00、OkHttp 5.5.1、kotlinx-serialization 1.13.0、`io.github.huarangmeng:latex-renderer:1.9.0` + `latex-fonts-katex:1.9.0`、`com.caverock:androidsvg-aar:1.4`
+- 主要依赖：Compose BOM 2026.12.00、OkHttp 5.5.1、kotlinx-serialization 1.13.0、`io.github.huarangmeng:latex-renderer:1.9.0` + `latex-fonts-katex:1.9.0`、`com.caverock:androidsvg-aar:1.4`、`org.mozilla:rhino:1.7.15.1`（run_js）
 
 ```bash
 # 构建 Release APK（仓库不含签名密钥，默认回退 debug 签名；配置 keystore/aichat-terminal.jks 后使用发布签名）
@@ -153,13 +167,14 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（39 个）
+### 测试（54 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
 | `ApiClientTest` | 13 | Base URL 归一化；三协议请求体构建（system、历史合并、多模态、params 保护字段）；三协议 SSE（文本 / reasoning / usage / 错误 / fallback）；**工具定义与工具历史三协议构建**；**三协议流式工具调用解析** |
 | `LogicTest` | 7 | 能力推断；预置提供商与搜索服务；附件能力随协议变化；Markdown 解析（表格、块级公式、引用递归、行内公式与货币符号区分、代码块不解析 `$`）；导出 roundtrip；配置迁移 |
-| `ToolingTest` | 4 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化（含草稿工作流工具）；素材编号格式；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
+| `ToolingTest` | 5 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化（含 `run_js` 与草稿工作流工具）；**三种调用方式下的工具下发、SDK 工具集合与提示词**；素材编号格式；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
+| `JsRunnerTest` | 12 | Rhino 执行器：算术 / 数组 / 对象 / BigInt、最后一个表达式返回、语法与运行时错误行号、死循环超时、Java 类访问被沙箱拦截、输出截断、空代码/超长代码；aict SDK 桥参数与返回值一致性、错误抛出/捕获、非白名单工具拒绝 |
 | `SearchClientTest` | 6 | 搜索端点归一化；DeepSeek / Tavily 请求体与结果解析；本地 HTTP 往返；错误信息；上下文块生成 |
 | `RepositoryTest`（Robolectric） | 2 | 导出 / 导入往返（附件、usage、思考过程、工具记录）、ID 冲突、非法输入；会话元数据 |
 | `MarkdownRenderTest`（Robolectric + Compose UI） | 2 | Markdown 表格 / 引用 / 行内公式 / 块级公式渲染（不显示原始管道符与定界符）；生成的图表 / 流程图 / 自定义 SVG 经 AndroidSVG 渲染为位图与 PNG base64 |
@@ -167,6 +182,8 @@ AIChatTerminal/
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 设置中配置搜索端点 → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |
 | `ToolLoopSmokeTest`（Robolectric + Compose UI） | 1 | 端到端四轮工作流：`draw-chart` 生成 `chart_001_01` → `draft` 打草稿 → `add_assets` 按上下文插入素材 → `reply` 发布答复并结束循环；校验请求历史中的工具结果与素材编号 |
 | `CollapsibleCardsTest`（Robolectric + Compose UI） | 2 | 素材卡片 / 工作流卡片 / 过程文字默认折叠、点击展开；多轮助手消息合并展示（单一总结、合计 token、执行顺序 思考 → 过程文字 → 工具 → 答复） |
+| `RunJsSdkSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：`run_js` 内用 JS 计算坐标并调用 `aict.drawSvg` / `aict.drawChart`（同轮素材编号 `svg_001_01`、`chart_001_02`）→ `draft` → `add_assets` 引用 SDK 素材 → `reply`；校验请求历史中的 run_js 结果与 SDK 汇总、界面卡片与素材图 |
+| `JsOnlyModeSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：聊天页「调用：两者」下拉切换为「仅 JS 调用」→ 请求中 `tools` 只有 `run_js` → 一次 `run_js` 内通过 `aict.drawSvg → aict.draft → aict.addAssets → aict.reply` 完成工作流并发布，不再请求模型；校验提示词与最终素材图 |
 
 ---
 
@@ -178,6 +195,8 @@ AIChatTerminal/
 - **Agnes 图像**：应用发送 base64 data URL；若某网关不接受，可在模型设置中关闭「图片输入」。
 - 一个提供商条目同一时间使用一种协议。
 - 工具调用依赖模型本身支持 Function Calling / Tool Use；不支持的工具调用协议兼容网关可能返回错误。`view-assets` 只在当前模型开启「图片输入」时提供。
+- `run_js` 是精简沙箱（Rhino 解释模式 + ES6）：无网络、文件、Java 访问，无定时器/事件循环；单次最长 10 秒、输出上限 8000 字符。`aict` SDK 覆盖绘图与草稿工作流工具，`websearch` 与 `view-assets` 需直接调用（前者为异步网络请求，后者的图片反馈无法在 JS 内被模型查看）——因此「仅 JS 调用」模式下这两项不可用。
+- 工具调用轮次上限在「设置 → 工具调用」中调整（1–100，默认 20）；上限作用范围是单次提问内的工具循环。
 - `draw-chart` / `draw-flow` 由应用生成 SVG（固定浅色画布），模型自定义 `draw-svg` 的背景由模型自行决定；建议在 SVG 中写明背景。
 - 联网搜索按需模式由模型决定是否搜索；强制模式使用最新用户消息（最多 380 字符）作为检索词。
 - 「分支」是独立的新会话，不会改动原会话。

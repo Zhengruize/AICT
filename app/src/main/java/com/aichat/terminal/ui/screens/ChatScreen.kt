@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -112,6 +115,7 @@ import com.aichat.terminal.data.Role
 import com.aichat.terminal.data.ChatSession
 import com.aichat.terminal.data.Presets
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.data.ToolCallMode
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.supports
 import com.aichat.terminal.ui.components.AttachmentStrip
@@ -154,7 +158,7 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
     val provider = state.providers.firstOrNull { it.id == state.settings.currentProviderId }
     val model = provider?.models?.firstOrNull { it.id == state.settings.currentModelId }
     val isStreaming = state.streamingSessionId == session.id
-    val searchMode = state.settings.searchMode
+    val searchMode = session.searchMode
 
     fun canAttach(type: AttachmentType): Boolean {
         if (type == AttachmentType.TEXT) return true
@@ -181,6 +185,8 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
     var menuOpen by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showSearchModeMenu by remember { mutableStateOf(false) }
+    var showToolsMenu by remember { mutableStateOf(false) }
+    var showCallModeMenu by remember { mutableStateOf(false) }
     var showParams by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showPrompt by remember { mutableStateOf(false) }
@@ -446,10 +452,24 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                             }
                         }
                     }
-                    // 联网搜索模式：禁止 / 按需 / 强制（搜索服务本身在设置中切换）
+                    // 会话级搜索模式与工具开关（搜索服务本身仍在全局设置中切换）
+                    val enabledToolCount = listOf(
+                        session.toolRunJs,
+                        session.toolDrawSvg, session.toolDrawChart, session.toolDrawFlow, session.toolViewAssets,
+                    ).count { it }
+                    val toolSummary = when (enabledToolCount) {
+                        0 -> "关闭"
+                        5 -> "全部"
+                        else -> "$enabledToolCount/5"
+                    }
+                    val callMode = session.toolCallMode
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 4.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box {
                             FilterChip(
@@ -504,8 +524,131 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                                             }
                                         },
                                         onClick = {
-                                            vm.updateSettings { it.copy(searchMode = mode) }
+                                            vm.updateCurrentSession { it.copy(searchMode = mode) }
                                             showSearchModeMenu = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        // 本会话启用哪些工具：下拉框内复选
+                        Box {
+                            FilterChip(
+                                selected = enabledToolCount > 0,
+                                onClick = { showToolsMenu = true },
+                                enabled = !isStreaming,
+                                label = { Text("工具：$toolSummary") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                            DropdownMenu(
+                                expanded = showToolsMenu,
+                                onDismissRequest = { showToolsMenu = false },
+                            ) {
+                                ToolMenuOption(
+                                    title = "绘制 SVG（draw-svg）",
+                                    subtitle = "允许模型生成 SVG 矢量图并显示在对话里",
+                                    checked = session.toolDrawSvg,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolDrawSvg = !s.toolDrawSvg) } },
+                                )
+                                ToolMenuOption(
+                                    title = "绘制图表（draw-chart）",
+                                    subtitle = "允许模型用结构化数据绘制柱状图、折线图、饼图等",
+                                    checked = session.toolDrawChart,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolDrawChart = !s.toolDrawChart) } },
+                                )
+                                ToolMenuOption(
+                                    title = "绘制流程图（draw-flow）",
+                                    subtitle = "允许模型用节点与连线绘制流程图、框图、架构图",
+                                    checked = session.toolDrawFlow,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolDrawFlow = !s.toolDrawFlow) } },
+                                )
+                                ToolMenuOption(
+                                    title = "查看图像（view-assets）",
+                                    subtitle = "允许模型回看生成的图片（需当前模型支持视觉）",
+                                    checked = session.toolViewAssets,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolViewAssets = !s.toolViewAssets) } },
+                                )
+                                ToolMenuOption(
+                                    title = "运行 JS 计算（run_js）",
+                                    subtitle = "计算器：让模型执行 JavaScript 做复杂数值计算、统计与验证",
+                                    checked = session.toolRunJs,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolRunJs = !s.toolRunJs) } },
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Text(
+                                    text = "每次提问最多 ${state.settings.maxToolRounds.coerceIn(1, 100)} 轮工具调用；" +
+                                        "达到上限会停止并在消息中提示，可在「设置 → 工具调用」中调整上限。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        // 工具调用方式：两者皆允许 / 仅 JS 调用（run_js + aict SDK）/ 仅一般调用
+                        Box {
+                            FilterChip(
+                                selected = callMode != ToolCallMode.BOTH,
+                                onClick = { showCallModeMenu = true },
+                                enabled = !isStreaming,
+                                label = { Text("调用：${callMode.label}") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                            DropdownMenu(
+                                expanded = showCallModeMenu,
+                                onDismissRequest = { showCallModeMenu = false },
+                            ) {
+                                ToolCallMode.entries.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(mode.title)
+                                                Text(
+                                                    text = mode.desc,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            if (mode == callMode) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = "当前模式",
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            } else {
+                                                Spacer(Modifier.size(18.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            vm.updateCurrentSession { it.copy(toolCallMode = mode) }
+                                            showCallModeMenu = false
                                         },
                                     )
                                 }
@@ -701,6 +844,7 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                 vm.renameSession(session.id, it)
                 showRename = false
             },
+            onAiGenerate = { vm.generateSessionTitle(session.id) },
         )
     }
     if (showPrompt) {
@@ -908,6 +1052,31 @@ private fun WelcomeContent(
             }
         }
     }
+}
+
+@Composable
+private fun ToolMenuOption(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        leadingIcon = {
+            Checkbox(checked = checked, onCheckedChange = null)
+        },
+        onClick = onToggle,
+    )
 }
 
 /** 对话行分组：连续的多条助手消息（同一轮问答的多个工具循环）合并为一行展示。 */

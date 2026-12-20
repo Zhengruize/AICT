@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -64,6 +65,7 @@ import com.aichat.terminal.data.SearchMode
 import com.aichat.terminal.data.ThemeMode
 import com.aichat.terminal.ui.components.ConfirmDialog
 import com.aichat.terminal.ui.components.SessionPromptDialog
+import com.aichat.terminal.ui.components.TextInputDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +82,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
 
     var showGlobalPrompt by remember { mutableStateOf(false) }
     var showClearAll by remember { mutableStateOf(false) }
+    var showMaxRounds by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -268,6 +271,39 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                     onClick = { showGlobalPrompt = true },
                     showChevron = false,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("要求 AI 生成会话标题", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "首次提问结束后由 AI 总结一个简短标题；重命名会话时也可手动点「AI 生成」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.aiGenerateTitle,
+                        onCheckedChange = { vm.updateSettings { s -> s.copy(aiGenerateTitle = it) } },
+                    )
+                }
+            }
+
+            SettingsCard("工具调用") {
+                val maxRounds = settings.maxToolRounds.coerceIn(1, 100)
+                SettingRow(
+                    icon = Icons.Default.Tune,
+                    title = "最大工具调用轮次",
+                    subtitle = "当前：$maxRounds 轮（可调范围 1–100，默认 20）。单次提问内模型最多连续调用工具的轮数；" +
+                        "达到上限会停止调用并在消息中提示，可随时在此调大。",
+                    onClick = { showMaxRounds = true },
+                )
+                Text(
+                    "像「搜资料 → 画图表 → 打草稿 → 插图 → 发布」这类任务需要多轮工具调用；如果模型经常撞到上限，把它调到 30–50 即可。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             SettingsCard("联网搜索") {
@@ -285,60 +321,8 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                     },
                     onClick = { vm.openSearchProviders() },
                 )
-                Text("搜索模式", style = MaterialTheme.typography.titleSmall)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SearchMode.entries.forEachIndexed { i, m ->
-                        SegmentedButton(
-                            selected = settings.searchMode == m,
-                            onClick = { vm.updateSettings { s -> s.copy(searchMode = m) } },
-                            shape = SegmentedButtonDefaults.itemShape(index = i, count = SearchMode.entries.size),
-                        ) {
-                            Text(m.label)
-                        }
-                    }
-                }
                 Text(
-                    when (settings.searchMode) {
-                        SearchMode.OFF -> "禁止：不提供联网搜索工具，也不会自动搜索。"
-                        SearchMode.AUTO -> "按需：模型判断需要最新信息时，自行调用 websearch 工具搜索。"
-                        SearchMode.FORCE -> "强制：每次提问先按消息内容搜索，再把搜索结果交给模型回答（仍可在对话中切换）。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            SettingsCard("工具") {
-                ToolToggleRow(
-                    title = "绘制 SVG（draw-svg）",
-                    subtitle = "允许模型生成 SVG 矢量图并直接显示在对话里",
-                    checked = settings.toolDrawSvg,
-                    onChange = { v -> vm.updateSettings { s -> s.copy(toolDrawSvg = v) } },
-                )
-                ToolToggleRow(
-                    title = "绘制图表（draw-chart）",
-                    subtitle = "允许模型用结构化数据绘制柱状图、折线图、饼图等",
-                    checked = settings.toolDrawChart,
-                    onChange = { v -> vm.updateSettings { s -> s.copy(toolDrawChart = v) } },
-                )
-                ToolToggleRow(
-                    title = "绘制流程图（draw-flow）",
-                    subtitle = "允许模型用节点与连线绘制流程图、框图、架构图",
-                    checked = settings.toolDrawFlow,
-                    onChange = { v -> vm.updateSettings { s -> s.copy(toolDrawFlow = v) } },
-                )
-                ToolToggleRow(
-                    title = "查看图像（view-assets）",
-                    subtitle = if (modelHasVision) {
-                        "允许模型回看自己绘制的图，检查排版与文字后改进（当前模型支持视觉）"
-                    } else {
-                        "仅当当前模型支持视觉输入时生效；当前模型不支持视觉，不会提供该工具"
-                    },
-                    checked = settings.toolViewAssets,
-                    onChange = { v -> vm.updateSettings { s -> s.copy(toolViewAssets = v) } },
-                )
-                Text(
-                    "这些开关决定模型能否使用对应工具；不开启的工具不会发送给模型。",
+                    "每个会话的搜索模式（禁止 / 按需 / 强制）与启用的工具已移到对话输入栏，可按会话单独切换；这里只统一管理搜索服务与 API Key。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -397,32 +381,38 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
             }
 
             SettingsCard("关于") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("AI Chat Terminal · 版本 2.0.1", style = MaterialTheme.typography.titleSmall)
-                }
-                Text(
-                    "• 协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages\n" +
-                        "• 多模态输入：图片、PDF、音频、视频（由模型能力决定，可在模型设置中覆盖）\n" +
-                        "• 输出：流式文本 + 思考过程 + Markdown / 表格 / LaTeX 公式\n" +
-                        "• 联网搜索：DeepSeek 搜索 / Tavily，支持禁止 / 按需（工具调用）/ 强制模式\n" +
-                        "• 工具：websearch、draw-svg、draw-chart、draw-flow、view-assets\n" +
-                        "• 存储：会话与配置保存在应用私有目录；API Key 使用 Android Keystore（AES-GCM）加密\n" +
-                        "• 无任何遥测或云端同步，请求直接从本机发往你配置的 API 地址",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SettingRow(
+                    icon = Icons.Default.Info,
+                    title = "AI Chat Terminal",
+                    subtitle = "版本 3.0.0 · 协议、工具、存储与隐私说明",
+                    onClick = { vm.openAbout() },
                 )
             }
             Spacer(Modifier.height(8.dp))
         }
     }
 
+    if (showMaxRounds) {
+        TextInputDialog(
+            title = "最大工具调用轮次",
+            initial = settings.maxToolRounds.coerceIn(1, 100).toString(),
+            label = "轮数（1–100）",
+            placeholder = "20",
+            confirmLabel = "保存",
+            numeric = true,
+            onDismiss = { showMaxRounds = false },
+            onConfirm = { raw ->
+                val n = raw.trim().toIntOrNull()
+                if (n == null || n !in 1..100) {
+                    vm.toast("请输入 1–100 之间的整数")
+                } else {
+                    vm.updateSettings { it.copy(maxToolRounds = n) }
+                    vm.toast("最大工具调用轮次已设为 $n 轮")
+                    showMaxRounds = false
+                }
+            },
+        )
+    }
     if (showGlobalPrompt) {
         SessionPromptDialog(
             sessionPrompt = "",

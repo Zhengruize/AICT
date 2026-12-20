@@ -264,6 +264,7 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 vm.renameSession(meta.id, it)
                 renameTarget = null
             },
+            onAiGenerate = { vm.generateSessionTitle(meta.id) },
         )
     }
     promptTarget?.let { meta ->

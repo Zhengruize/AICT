@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aichat.terminal.ui.screens.AboutScreen
 import com.aichat.terminal.ui.screens.ChatScreen
 import com.aichat.terminal.ui.screens.ChatsScreen
 import com.aichat.terminal.ui.screens.ProviderEditScreen
@@ -110,6 +111,7 @@ fun AppRoot(vm: AppViewModel, state: AppUiState) {
         is Route.ProviderEdit -> ProviderEditScreen(vm, state, route.providerId, snackbarHostState)
         is Route.SearchProviders -> SearchProvidersScreen(vm, state, snackbarHostState)
         is Route.SearchProviderEdit -> SearchProviderEditScreen(vm, state, route.searchId, snackbarHostState)
+        is Route.About -> AboutScreen(vm, state, snackbarHostState)
     }
 }
 

@@ -78,11 +78,26 @@ class ToolLoopSmokeTest {
         val requestBodies = CopyOnWriteArrayList<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/chat/completions") { ex ->
-            val n = callCount.incrementAndGet()
             val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            requestBodies.add(body)
             ex.responseHeaders.add("Content-Type", "text/event-stream")
             ex.sendResponseHeaders(200, 0)
+            if (body.contains("请为以下对话生成一个会话标题")) {
+                // AI 自动生成会话标题的附加请求：不计入主流程轮次
+                val titleChunks = listOf(
+                    """{"choices":[{"delta":{"content":"销量图表标题"}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                    "[DONE]",
+                )
+                ex.responseBody.use { out ->
+                    for (c in titleChunks) {
+                        out.write(("data: " + c + "\n\n").toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+                return@createContext
+            }
+            val n = callCount.incrementAndGet()
+            requestBodies.add(body)
             val draftContent = "# 销量概览\n\n图表如下。\n\n销量从 A 到 B 上升。"
             val chunks: List<String> = when (n) {
                 1 -> listOf(

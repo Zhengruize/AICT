@@ -137,6 +137,17 @@ data class ChatSession(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val messages: List<ChatMessage> = emptyList(),
+    /** 会话级联网搜索模式（禁止 / 按需 / 强制） */
+    val searchMode: SearchMode = SearchMode.AUTO,
+    /** 会话级工具开关：决定本会话中模型可使用哪些工具 */
+    val toolDrawSvg: Boolean = true,
+    val toolDrawChart: Boolean = true,
+    val toolDrawFlow: Boolean = true,
+    val toolViewAssets: Boolean = true,
+    /** 会话级工具开关：run_js 计算器 */
+    val toolRunJs: Boolean = true,
+    /** 会话级工具调用方式：两者皆允许 / 仅 JS（run_js 内 SDK）/ 仅一般调用 */
+    val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
 )
 
 @Serializable
@@ -149,6 +160,14 @@ data class SessionMeta(
     val tokens: Int,
     val preview: String,
 )
+
+/** 会话级工具调用方式：两者皆允许 / 仅 JS 调用（run_js + aict SDK）/ 仅一般调用（关闭 SDK） */
+@Serializable
+enum class ToolCallMode(val label: String, val title: String, val desc: String) {
+    BOTH("两者", "两者皆允许", "工具既可被直接调用，也可在 run_js 内通过 aict SDK 调用（默认）"),
+    JS_ONLY("仅 JS", "仅 JS 调用", "只把 run_js 发给模型；绘图与草稿工作流工具只能在 JS 内通过 aict 调用"),
+    DIRECT_ONLY("仅一般", "仅一般调用", "只允许常规工具调用；run_js 仅作计算器，不提供 aict SDK"),
+}
 
 @Serializable
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -175,11 +194,18 @@ data class AppSettings(
     val searchMode: SearchMode = SearchMode.AUTO,
     /** 当前使用的搜索服务 id（DeepSeek 搜索 / Tavily） */
     val searchProviderId: String? = null,
-    /** 工具开关：用户决定模型可使用哪些工具 */
+    /** 工具开关（旧版全局字段，仅用于兼容历史配置；实际以会话级设置为准） */
     val toolDrawSvg: Boolean = true,
     val toolDrawChart: Boolean = true,
     val toolDrawFlow: Boolean = true,
     val toolViewAssets: Boolean = true,
+    /** 旧版全局字段，仅用于兼容；实际以会话级设置为准 */
+    val toolRunJs: Boolean = true,
+    val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
+    /** 首次提问后由 AI 自动生成会话标题 */
+    val aiGenerateTitle: Boolean = true,
+    /** 单次提问内最多连续执行多少轮工具调用（1–100，默认 20），可在 设置 → 工具调用 调整 */
+    val maxToolRounds: Int = 20,
 )
 
 @Serializable
@@ -311,6 +337,13 @@ data class ExportSession(
     val createdAt: Long,
     val updatedAt: Long,
     val messages: List<ExportMessage> = emptyList(),
+    val searchMode: SearchMode = SearchMode.AUTO,
+    val toolDrawSvg: Boolean = true,
+    val toolDrawChart: Boolean = true,
+    val toolDrawFlow: Boolean = true,
+    val toolViewAssets: Boolean = true,
+    val toolRunJs: Boolean = true,
+    val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
 )
 
 @Serializable

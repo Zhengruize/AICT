@@ -24,6 +24,7 @@ import com.aichat.terminal.data.SessionMeta
 import com.aichat.terminal.data.StoredConfig
 import com.aichat.terminal.data.ToolAsset
 import com.aichat.terminal.data.ToolCall
+import com.aichat.terminal.data.ToolCallMode
 import com.aichat.terminal.data.ToolRun
 import com.aichat.terminal.data.WebSearchData
 import com.aichat.terminal.data.attachmentLabel
@@ -35,6 +36,8 @@ import com.aichat.terminal.net.SearchClient
 import com.aichat.terminal.net.StreamEvent
 import com.aichat.terminal.tools.AssetRefs
 import com.aichat.terminal.tools.ChartSeries
+import com.aichat.terminal.tools.JsRunner
+import com.aichat.terminal.tools.JsToolBridge
 import com.aichat.terminal.tools.ChartSpec
 import com.aichat.terminal.tools.Diagrams
 import com.aichat.terminal.tools.FlowEdge
@@ -60,12 +63,15 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import java.io.File
 
@@ -75,6 +81,7 @@ sealed interface Route {
     data class ProviderEdit(val providerId: String) : Route
     data object SearchProviders : Route
     data class SearchProviderEdit(val searchId: String) : Route
+    data object About : Route
 }
 
 enum class Tab { CHATS, PROVIDERS, SETTINGS }
@@ -111,7 +118,9 @@ private fun findModel(
     return p to m
 }
 
-private const val MAX_TOOL_ROUNDS = 8
+/** 单次提问内工具循环轮次的可调范围（默认值见 AppSettings.maxToolRounds） */
+const val MIN_TOOL_ROUNDS = 1
+const val MAX_TOOL_ROUNDS_LIMIT = 100
 
 /** 一次生成过程中跨工具轮次共享的状态：当前轮次、本轮素材序号、草稿与已发布的答复。 */
 private class ToolRoundState(
@@ -291,6 +300,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Route.ProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS)) }
             is Route.SearchProviders -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.SearchProviders) }
+            is Route.About -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.Tabs -> if (r.tab != Tab.CHATS) _state.update { it.copy(route = Route.Tabs(Tab.CHATS)) }
         }
     }
@@ -312,6 +322,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openProviderEdit(providerId: String) {
         _state.update { it.copy(route = Route.ProviderEdit(providerId)) }
+    }
+
+    fun openAbout() {
+        _state.update { it.copy(route = Route.About) }
     }
 
     fun openSearchProviders() {
@@ -436,6 +450,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     saveMutex.withLock { runCatching { repo.saveSession(s.copy(title = t, updatedAt = System.currentTimeMillis())) } }
                 }
             }
+            refreshSessions()
+        }
+    }
+
+    /** 更新当前会话的会话级设置（搜索模式、工具开关等）并立即持久化 */
+    fun updateCurrentSession(transform: (ChatSession) -> ChatSession) {
+        val cur = _state.value.session ?: return
+        val updated = transform(cur)
+        if (updated == cur) return
+        _state.update { if (it.session?.id == cur.id) it.copy(session = updated) else it }
+        viewModelScope.launch {
+            persistSessionNow(updated)
             refreshSessions()
         }
     }
@@ -679,7 +705,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast("当前模型不支持发送${attachmentLabel(bad)}，可切换模型或在模型设置中开启该能力")
             return false
         }
-        val useSearch = st.settings.searchMode == SearchMode.FORCE && textTrim.isNotEmpty()
+        val useSearch = session.searchMode == SearchMode.FORCE && textTrim.isNotEmpty()
         if (useSearch) {
             val sp = currentSearchProvider()
             if (sp == null) {
@@ -702,7 +728,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             providerName = provider.name,
             webSearchRequested = useSearch,
         )
-        val title = if (session.title == "新对话" || session.title.isBlank()) {
+        val isDefaultTitle = session.title == "新对话" || session.title.isBlank()
+        val title = if (isDefaultTitle) {
             (textTrim.ifBlank { attachments.firstOrNull()?.let { attachmentLabel(it) } ?: "新对话" })
                 .replace('\n', ' ').take(28)
         } else {
@@ -711,6 +738,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val updated = session.copy(title = title, messages = session.messages + userMsg, updatedAt = now)
         _state.update { it.copy(session = updated) }
         startGeneration(updated, provider, model, key, useSearch)
+        if (isDefaultTitle && st.settings.aiGenerateTitle) {
+            val seedTitle = title
+            viewModelScope.launch {
+                runCatching { streamJob?.join() }
+                val latest = _state.value.session?.takeIf { it.id == updated.id }
+                    ?: withContext(Dispatchers.IO) { runCatching { repo.loadSession(updated.id) }.getOrNull() }
+                if (latest != null && latest.title == seedTitle) {
+                    val generated = requestTitle(provider, model, key, sessionTranscript(latest)).getOrNull()
+                    if (!generated.isNullOrBlank()) applyTitleIfCurrent(updated.id, seedTitle, generated)
+                }
+            }
+        }
         return true
     }
 
@@ -747,7 +786,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast("当前模型不支持发送${attachmentLabel(bad)}，请切换模型后再试")
             return false
         }
-        var useSearch = st.settings.searchMode == SearchMode.FORCE && trimmed.isNotEmpty()
+        var useSearch = session.searchMode == SearchMode.FORCE && trimmed.isNotEmpty()
         if (useSearch) {
             val sp = currentSearchProvider()
             if (sp == null || searchKey(sp).isBlank()) {
@@ -766,6 +805,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             createdAt = now,
             updatedAt = now,
             messages = session.messages.take(index) + editedUser,
+            searchMode = session.searchMode,
+            toolDrawSvg = session.toolDrawSvg,
+            toolDrawChart = session.toolDrawChart,
+            toolDrawFlow = session.toolDrawFlow,
+            toolViewAssets = session.toolViewAssets,
+            toolRunJs = session.toolRunJs,
+            toolCallMode = session.toolCallMode,
         )
         _state.update { it.copy(route = Route.Chat(branch.id), session = branch) }
         persistSession(branch)
@@ -803,7 +849,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val lastUser = remaining.last()
-        val useSearch = st.settings.searchMode == SearchMode.FORCE && lastUser.content.isNotBlank()
+        val useSearch = session.searchMode == SearchMode.FORCE && lastUser.content.isNotBlank()
         if (useSearch) {
             val sp = currentSearchProvider()
             if (sp == null || searchKey(sp).isBlank()) {
@@ -825,10 +871,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val settings = _state.value.settings
         val sp = currentSearchProvider()
-        val searchAvailable = settings.searchMode != SearchMode.OFF && sp != null && searchKey(sp).isNotBlank()
-        val tools = Tooling.specs(settings, model, searchAvailable)
-        val hasWorkflow = tools.any { it.name == Tooling.REPLY }
-        val toolGuidance = Tooling.guidance(tools)
+        val searchAvailable = sessionBefore.searchMode != SearchMode.OFF && sp != null && searchKey(sp).isNotBlank()
+        val sessionSettings = settings.copy(
+            searchMode = sessionBefore.searchMode,
+            toolDrawSvg = sessionBefore.toolDrawSvg,
+            toolDrawChart = sessionBefore.toolDrawChart,
+            toolDrawFlow = sessionBefore.toolDrawFlow,
+            toolViewAssets = sessionBefore.toolViewAssets,
+            toolRunJs = sessionBefore.toolRunJs,
+            toolCallMode = sessionBefore.toolCallMode,
+        )
+        val tools = Tooling.specs(sessionSettings, model, searchAvailable)
+        // 只要本会话有可用工具（无论是直接调用还是 run_js 内 SDK 调用），就执行草稿 → 答复工作流
+        val hasWorkflow = tools.isNotEmpty()
+        val maxToolRounds = settings.maxToolRounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS_LIMIT)
+        val sdkEnabled = sessionSettings.toolCallMode != ToolCallMode.DIRECT_ONLY
+        val sdkTools = Tooling.sdkToolNames(sessionSettings, model, searchAvailable)
+        val toolGuidance = Tooling.guidance(tools, sdkEnabled, sdkTools)
         val basePrompt = sessionBefore.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
         var systemPrompt = basePrompt
         if (toolGuidance.isNotBlank()) {
@@ -977,14 +1036,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (hasWorkflow) {
                             // 未按工作流调用 reply：不把普通文字当作答复，直接报错
                             updateAssistant(sessionBefore.id, assistant.id) { m ->
-                                m.copy(error = "模型未按工作流调用 reply 工具发布答复，本轮已中止")
+                                m.copy(error = "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），本轮已中止")
                             }
                         }
                         break
                     }
-                    if (toolRound >= MAX_TOOL_ROUNDS) {
+                    if (toolRound > maxToolRounds) {
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
-                            m.copy(error = "已达到最大工具调用轮次（$MAX_TOOL_ROUNDS），停止继续调用")
+                            m.copy(
+                                error = "已达到最大工具调用轮次（$maxToolRounds），停止继续调用；" +
+                                    "可在 设置 → 工具调用 中调大上限",
+                            )
                         }
                         break
                     }
@@ -1013,15 +1075,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             m.copy(toolRuns = m.toolRuns.filterNot { it.id == callId } + pending)
                         }
                         maybeAutoSave()
-                        val run = executeTool(c, callId, model, settings, toolState)
+                        // run_js 内通过 SDK 调用的工具也会生成子运行；先即时写入消息，便于后续工具找到新素材
+                        val extraRuns = ArrayList<ToolRun>()
+                        val run = executeTool(c, callId, model, sessionSettings, toolState, extraRuns) { sub ->
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
+                            }
+                        }
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
-                            m.copy(toolRuns = m.toolRuns.map { if (it.id == run.id) run else it })
+                            val known = m.toolRuns.mapTo(HashSet()) { it.id }
+                            m.copy(
+                                toolRuns = m.toolRuns.map { if (it.id == run.id) run else it } +
+                                    extraRuns.filterNot { it.id in known },
+                            )
                         }
                         maybeAutoSave()
                         val live = _state.value.session
                         if (live != null && live.id == sessionBefore.id) persistSessionNow(live)
-                        if (c.name == Tooling.REPLY && toolState.reply != null) {
-                            // reply 之后立即结束 agent 循环：直接把草稿作为正式答复
+                        if (toolState.reply != null && (c.name == Tooling.REPLY || c.name == Tooling.RUN_JS)) {
+                            // reply（包括在 run_js 内通过 aict.reply() 调用）之后立即结束 agent 循环：直接把草稿作为正式答复
                             updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = toolState.reply.orEmpty()) }
                             published = true
                             break
@@ -1189,6 +1261,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         model: ModelConfig,
         settings: AppSettings,
         state: ToolRoundState,
+        extraRuns: MutableList<ToolRun>? = null,
+        onSubRun: ((ToolRun) -> Unit)? = null,
     ): ToolRun {
         val args = parseArgs(call.arguments)
         return try {
@@ -1342,6 +1416,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         },
                         onFailure = { e -> errorRun(callId, call, "渲染失败：${e.message ?: "未知错误"}") },
+                    )
+                }
+
+                Tooling.RUN_JS -> {
+                    val code = args.rawStr("code")
+                    if (code.isBlank()) return errorRun(callId, call, "code 不能为空，请提供要执行的 JavaScript 代码")
+                    val sdkRuns: MutableList<ToolRun> = java.util.Collections.synchronizedList(ArrayList())
+                    // 仅一般调用模式：run_js 只作计算器，不安装 aict SDK；其它模式按会话开关限制可用工具
+                    val sdkAllowed = Tooling.sdkToolNames(settings, model, searchAvailable = false)
+                    val bridge = if (sdkAllowed.isEmpty()) {
+                        null
+                    } else {
+                        // SDK 调用与直接工具调用共用 executeTool：参数、素材编号规则与结果文本完全一致
+                        JsToolBridge { toolName, paramsJson ->
+                            if (toolName !in sdkAllowed) {
+                                return@JsToolBridge buildJsonObject {
+                                    put("ok", false)
+                                    put("error", "本会话未启用工具「$toolName」或当前调用方式不允许通过 SDK 调用")
+                                }.toString()
+                            }
+                            val subId = "sdk_" + newId()
+                            val subCall = ToolCall(id = subId, name = toolName, arguments = paramsJson)
+                            val subRun = runBlocking { executeTool(subCall, subId, model, settings, state) }
+                            sdkRuns.add(subRun)
+                            onSubRun?.invoke(subRun)
+                            if (subRun.status == "error") {
+                                buildJsonObject {
+                                    put("ok", false)
+                                    put("error", subRun.error ?: subRun.resultText.ifBlank { "工具执行失败" })
+                                }.toString()
+                            } else {
+                                buildJsonObject {
+                                    put("ok", true)
+                                    put("result", subRun.resultText)
+                                }.toString()
+                            }
+                        }
+                    }
+                    val res = withContext(Dispatchers.IO) {
+                        JsRunner.run(code, bridge = bridge, allowedToolNames = sdkAllowed)
+                    }
+                    extraRuns?.addAll(sdkRuns.toList())
+                    res.fold(
+                        onSuccess = { out ->
+                            val created = sdkRuns.mapNotNull { it.asset }
+                            val summary = if (created.isNotEmpty()) {
+                                "\n（本次 run_js 内通过 SDK 生成了 ${created.size} 个素材：" +
+                                    created.joinToString("、") { "${it.id}（${it.title.ifBlank { it.kind }}）" } + "）"
+                            } else {
+                                ""
+                            }
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "done",
+                                resultText = (if (out.isBlank()) {
+                                    "JS 已执行，但没有输出（可用 print() / console.log() 输出结果，或把结果写成最后一个表达式）。"
+                                } else {
+                                    "JS 执行结果：\n$out"
+                                }) + summary,
+                            )
+                        },
+                        onFailure = { e -> errorRun(callId, call, e.message ?: "JS 执行失败") },
                     )
                 }
 
@@ -1534,6 +1672,103 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         refreshSessions()
+    }
+
+    // ---------------- AI 生成会话标题 ----------------
+
+    private fun sessionTranscript(session: ChatSession): String {
+        val lines = session.messages
+            .filter { it.role == Role.USER || (it.role == Role.ASSISTANT && it.content.isNotBlank()) }
+            .takeLast(8)
+            .map { m ->
+                val who = if (m.role == Role.USER) "用户" else "助手"
+                val body = m.content.replace(Regex("\\s+"), " ").trim().take(300)
+                "$who：$body"
+            }
+            .filter { it.substringAfter("：").isNotBlank() }
+        return if (lines.isEmpty()) {
+            session.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().take(500)
+        } else lines.joinToString("\n")
+    }
+
+    private fun cleanGeneratedTitle(raw: String): String {
+        var t = raw.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        listOf("会话标题：", "会话标题:", "标题：", "标题:").forEach { prefix ->
+            if (t.startsWith(prefix)) t = t.removePrefix(prefix).trim()
+        }
+        t = t.trim('"', '\'', '“', '”', '‘', '’', '《', '》', '【', '】', '`', '*', '「', '」').trim()
+        t = t.replace(Regex("\\s+"), " ")
+        return t.take(24)
+    }
+
+    private suspend fun requestTitle(
+        provider: ProviderConfig,
+        model: ModelConfig,
+        key: String,
+        transcript: String,
+    ): Result<String> {
+        if (key.isBlank()) return Result.failure(IllegalStateException("请先配置模型 API Key"))
+        if (transcript.isBlank()) return Result.failure(IllegalStateException("当前会话还没有可总结的消息"))
+        return runCatching {
+            val req = ChatRequest(
+                provider = provider,
+                model = model,
+                apiKey = key,
+                systemPrompt = "你是会话标题生成器。根据对话内容生成一个简洁的中文标题，概括主题，不超过 16 个汉字；只输出标题本身，不要引号、书名号、编号、标点或任何解释。",
+                history = listOf(
+                    ChatMessage(
+                        role = Role.USER,
+                        content = "请为以下对话生成一个会话标题：\n\n$transcript",
+                    ),
+                ),
+            )
+            val sb = StringBuilder()
+            var failure: String? = null
+            ApiClient.streamChat(req) { }.collect { ev ->
+                when (ev) {
+                    is StreamEvent.Text -> sb.append(ev.delta)
+                    is StreamEvent.Failure -> failure = ev.message
+                    else -> {}
+                }
+            }
+            if (failure != null) throw IllegalStateException(failure)
+            val cleaned = cleanGeneratedTitle(sb.toString())
+            if (cleaned.isBlank()) throw IllegalStateException("模型没有返回标题")
+            cleaned
+        }
+    }
+
+    /** 在编辑会话标题对话框中手动触发：用当前模型基于会话内容生成标题 */
+    suspend fun generateSessionTitle(sessionId: String): Result<String> {
+        val session = _state.value.session?.takeIf { it.id == sessionId }
+            ?: withContext(Dispatchers.IO) { runCatching { repo.loadSession(sessionId) }.getOrNull() }
+            ?: return Result.failure(IllegalStateException("会话不存在"))
+        val st = _state.value
+        val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+            ?: return Result.failure(IllegalStateException("请先选择模型"))
+        val key = apiKey(pair.first.id)
+        if (key.isBlank()) return Result.failure(IllegalStateException("请先为「${pair.first.name}」设置 API Key"))
+        return requestTitle(pair.first, pair.second, key, sessionTranscript(session))
+    }
+
+    private suspend fun applyTitleIfCurrent(sessionId: String, expectedOld: String, newTitle: String) {
+        val cur = _state.value.session
+        if (cur != null && cur.id == sessionId) {
+            if (cur.title != expectedOld) return
+            val updated = cur.copy(title = newTitle, updatedAt = System.currentTimeMillis())
+            _state.update { if (it.session?.id == sessionId) it.copy(session = updated) else it }
+            persistSessionNow(updated)
+            refreshSessions()
+        } else {
+            withContext(Dispatchers.IO) {
+                saveMutex.withLock {
+                    val s = repo.loadSession(sessionId) ?: return@withLock
+                    if (s.title != expectedOld) return@withLock
+                    runCatching { repo.saveSession(s.copy(title = newTitle, updatedAt = System.currentTimeMillis())) }
+                }
+            }
+            refreshSessions()
+        }
     }
 
     // ---------------- 导出 / 导入 ----------------
