@@ -133,8 +133,13 @@ $$
         val custom = """<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120"><rect width="200" height="120" fill="#fff"/><circle cx="100" cy="60" r="40" fill="#4C8DFF"/><text x="100" y="105" text-anchor="middle" font-size="14" fill="#111">示意图</text></svg>"""
         val (b64, w, h) = SvgRenderer.renderPngBase64(custom, 400).getOrThrow()
         assertTrue(b64.isNotEmpty())
-        assertTrue(w == 400)
-        assertEquals(240, h)
+        assertTrue(w in 100..400)
+        assertTrue(h in 100..240)
+
+        // 画布远大于实际内容时，应裁掉四周与角落同色的空白边距
+        val padded = """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffffff"/><rect x="10" y="10" width="80" height="80" fill="#ff0000"/></svg>"""
+        val trimmed = SvgRenderer.render(padded, 400).getOrThrow()
+        assertTrue("应裁掉空白边距，实际 ${trimmed.width}x${trimmed.height}", trimmed.width < 250 && trimmed.height < 250)
     }
 
 }
