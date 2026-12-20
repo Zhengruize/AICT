@@ -11,9 +11,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -24,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -68,6 +72,7 @@ class WebSearchSmokeTest {
     fun webSearchFlow() {
         val searchRequest = AtomicReference("")
         val chatRequest = AtomicReference("")
+        val chatCalls = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/tools/search") { ex ->
             searchRequest.set(ex.requestBody.readBytes().toString(Charsets.UTF_8))
@@ -83,15 +88,27 @@ class WebSearchSmokeTest {
             ex.responseBody.use { it.write(bytes) }
         }
         server.createContext("/v1/chat/completions") { ex ->
-            chatRequest.set(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val n = chatCalls.incrementAndGet()
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            if (n == 1) chatRequest.set(body)
             ex.responseHeaders.add("Content-Type", "text/event-stream")
             ex.sendResponseHeaders(200, 0)
-            val chunks = listOf(
-                """{"choices":[{"delta":{"content":"这是带搜索的回答。"}}]}""",
-                """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
-                """{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":10,"total_tokens":40}}""",
-                "[DONE]",
-            )
+            // 走新工作流：第一轮调用 draft 写草稿，第二轮调用 reply 发布
+            val draftArgs = buildJsonObject { put("content", "这是带搜索的回答。") }.toString()
+            val chunks = if (n == 1) {
+                listOf(
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_draft","type":"function","function":{"name":"draft","arguments":${JsonPrimitive(draftArgs)}}}]}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                    """{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":10,"total_tokens":40}}""",
+                    "[DONE]",
+                )
+            } else {
+                listOf(
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_reply","type":"function","function":{"name":"reply","arguments":"{}"}}]}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                    "[DONE]",
+                )
+            }
             ex.responseBody.use { out ->
                 for (c in chunks) {
                     out.write(("data: " + c + "\n\n").toByteArray(Charsets.UTF_8))
@@ -194,8 +211,12 @@ class WebSearchSmokeTest {
             assertTrue("应提供 draw-chart 工具", "draw-chart" in tools)
             assertTrue("应提供 draw-flow 工具", "draw-flow" in tools)
             assertTrue("视觉模型应提供 view-assets 工具", "view-assets" in tools)
+            assertTrue("应提供 draft 工具", "draft" in tools)
+            assertTrue("应提供 add_assets 工具", "add_assets" in tools)
+            assertTrue("应提供 reply 工具", "reply" in tools)
             assertEquals("user", msgs.last()["role"]!!.jsonPrimitive.content)
             assertEquals("帮我查一下今天的新闻", msgs.last()["content"]!!.jsonPrimitive.content)
+            assertEquals(2, chatCalls.get())
         } finally {
             server.stop(0)
         }

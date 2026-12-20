@@ -108,6 +108,7 @@ import com.aichat.terminal.data.ApiProtocol
 import com.aichat.terminal.data.Attachment
 import com.aichat.terminal.data.AttachmentType
 import com.aichat.terminal.data.ChatMessage
+import com.aichat.terminal.data.Role
 import com.aichat.terminal.data.ChatSession
 import com.aichat.terminal.data.Presets
 import com.aichat.terminal.data.SearchMode
@@ -116,6 +117,7 @@ import com.aichat.terminal.data.supports
 import com.aichat.terminal.ui.components.AttachmentStrip
 import com.aichat.terminal.ui.components.ConfirmDialog
 import com.aichat.terminal.ui.components.EditMessageDialog
+import com.aichat.terminal.ui.components.AssistantTurnItem
 import com.aichat.terminal.ui.components.MessageItem
 import com.aichat.terminal.ui.components.MiniBadge
 import com.aichat.terminal.ui.components.ModelPickerSheet
@@ -145,6 +147,10 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
     }
 
     val messages = session.messages
+    val rows = remember(messages) { buildChatRows(messages) }
+    val allAssets = remember(messages) {
+        messages.flatMap { it.toolRuns }.mapNotNull { it.asset }.associateBy { it.id }
+    }
     val provider = state.providers.firstOrNull { it.id == state.settings.currentProviderId }
     val model = provider?.models?.firstOrNull { it.id == state.settings.currentModelId }
     val isStreaming = state.streamingSessionId == session.id
@@ -608,15 +614,15 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                     }
                 }
                 LaunchedEffect(session.id) {
-                    if (messages.isNotEmpty()) listState.scrollToItem(messages.size)
+                    if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
                 }
-                LaunchedEffect(messages.size) {
-                    if (messages.isNotEmpty()) listState.scrollToItem(messages.size)
+                LaunchedEffect(rows.size) {
+                    if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
                 }
                 val last = messages.lastOrNull()
-                LaunchedEffect(last?.content?.length, last?.reasoning?.length, last?.error, last?.search) {
-                    if (messages.isNotEmpty() && (atBottom || isStreaming)) {
-                        listState.scrollToItem(messages.size)
+                LaunchedEffect(last?.content?.length, last?.reasoning?.length, last?.processText?.length, last?.error, last?.search) {
+                    if (rows.isNotEmpty() && (atBottom || isStreaming)) {
+                        listState.scrollToItem(rows.size)
                     }
                 }
                 LazyColumn(
@@ -625,15 +631,26 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(messages, key = { it.id }) { msg ->
-                        MessageItem(
-                            msg = msg,
-                            streaming = isStreaming && msg.id == state.streamingMessageId,
-                            phase = state.phase,
-                            isLast = msg.id == messages.lastOrNull()?.id,
-                            onRegenerate = { vm.regenerate() },
-                            onEditUserMessage = { editingMessage = it },
-                        )
+                    items(rows, key = { it.key }) { row ->
+                        when (row) {
+                            is ChatRow.User -> MessageItem(
+                                msg = row.msg,
+                                streaming = false,
+                                phase = state.phase,
+                                isLast = false,
+                                onRegenerate = { vm.regenerate() },
+                                onEditUserMessage = { editingMessage = it },
+                                assets = allAssets,
+                            )
+                            is ChatRow.Assistant -> AssistantTurnItem(
+                                messages = row.messages,
+                                streamingMessageId = if (isStreaming) state.streamingMessageId else null,
+                                phase = state.phase,
+                                isLastTurn = row.messages.lastOrNull()?.id == messages.lastOrNull()?.id,
+                                onRegenerate = { vm.regenerate() },
+                                assets = allAssets,
+                            )
+                        }
                     }
                     item(key = "bottom-spacer") {
                         Spacer(Modifier.height(4.dp))
@@ -891,4 +908,35 @@ private fun WelcomeContent(
             }
         }
     }
+}
+
+/** 对话行分组：连续的多条助手消息（同一轮问答的多个工具循环）合并为一行展示。 */
+private sealed interface ChatRow {
+    val key: String
+    data class User(val msg: ChatMessage) : ChatRow {
+        override val key: String get() = "user_${msg.id}"
+    }
+    data class Assistant(val messages: List<ChatMessage>) : ChatRow {
+        override val key: String get() = "turn_${messages.first().id}"
+    }
+}
+
+private fun buildChatRows(messages: List<ChatMessage>): List<ChatRow> {
+    val out = ArrayList<ChatRow>()
+    var i = 0
+    while (i < messages.size) {
+        val m = messages[i]
+        if (m.role == Role.USER) {
+            out.add(ChatRow.User(m))
+            i++
+        } else {
+            val group = ArrayList<ChatMessage>()
+            while (i < messages.size && messages[i].role == Role.ASSISTANT) {
+                group.add(messages[i])
+                i++
+            }
+            out.add(ChatRow.Assistant(group))
+        }
+    }
+    return out
 }

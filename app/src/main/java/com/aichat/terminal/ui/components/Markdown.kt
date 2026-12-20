@@ -1,12 +1,17 @@
 package com.aichat.terminal.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,12 +28,15 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,9 +45,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -64,8 +75,13 @@ import androidx.compose.ui.unit.sp
 import com.hrm.latex.renderer.Latex
 import com.hrm.latex.renderer.measure.rememberLatexMeasurer
 import com.hrm.latex.renderer.model.LatexConfig
+import com.aichat.terminal.data.ToolAsset
+import com.aichat.terminal.tools.AssetRefs
+import com.aichat.terminal.tools.SvgRenderer
 import com.hrm.latex.renderer.model.LatexTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -747,13 +763,150 @@ fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
+    assets: Map<String, ToolAsset> = emptyMap(),
 ) {
-    val blocks = remember(text) { parseMarkdown(text) }
-    MarkdownBlocks(
-        blocks = blocks,
-        color = color,
+    val hasAssetRefs = remember(text, assets) { assets.isNotEmpty() && AssetRefs.MARKER_RE.containsMatchIn(text) }
+    if (!hasAssetRefs) {
+        val blocks = remember(text) { parseMarkdown(text) }
+        MarkdownBlocks(
+            blocks = blocks,
+            color = color,
+            modifier = modifier,
+        )
+        return
+    }
+    val segments = remember(text) { splitAssetSegments(text) }
+    Column(
         modifier = modifier,
-    )
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        segments.forEach { seg ->
+            when (seg) {
+                is MdSegment.Text -> if (seg.text.isNotBlank()) {
+                    MarkdownBlocks(blocks = parseMarkdown(seg.text), color = color)
+                }
+                is MdSegment.Asset -> {
+                    val asset = assets[seg.id]
+                    if (asset != null) {
+                        MarkdownAssetBlock(asset)
+                    } else {
+                        Text(
+                            text = "〔素材 ${seg.id} 未找到〕",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private sealed interface MdSegment {
+    data class Text(val text: String) : MdSegment
+    data class Asset(val id: String) : MdSegment
+}
+
+private fun splitAssetSegments(text: String): List<MdSegment> {
+    val out = ArrayList<MdSegment>()
+    var last = 0
+    for (m in AssetRefs.MARKER_RE.findAll(text)) {
+        if (m.range.first > last) out.add(MdSegment.Text(text.substring(last, m.range.first)))
+        out.add(MdSegment.Asset(m.groupValues[1]))
+        last = m.range.last + 1
+    }
+    if (last < text.length) out.add(MdSegment.Text(text.substring(last)))
+    return out
+}
+
+/** 最终答复里按素材编号渲染的图片块，点击可全屏查看。 */
+@Composable
+private fun MarkdownAssetBlock(asset: ToolAsset) {
+    var bitmap by remember(asset.id, asset.svg) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(asset.id, asset.svg) { mutableStateOf<String?>(null) }
+    var showFull by remember(asset.id) { mutableStateOf(false) }
+    LaunchedEffect(asset.id, asset.svg) {
+        val res = withContext(Dispatchers.Default) { SvgRenderer.render(asset.svg, 1200) }
+        res.onSuccess { bitmap = it }.onFailure { failed = it.message ?: "渲染失败" }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val bmp = bitmap
+            when {
+                bmp != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .background(Color.White)
+                            .clickable { showFull = true }
+                            .padding(6.dp),
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = asset.title,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentScale = ContentScale.FillWidth,
+                        )
+                    }
+                }
+                failed != null -> {
+                    Text(
+                        "图片渲染失败：$failed",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = asset.title.ifBlank { asset.id },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = asset.id,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    if (showFull && bitmap != null) {
+        AlertDialog(
+            onDismissRequest = { showFull = false },
+            title = { Text(asset.title.ifBlank { asset.id }, style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = asset.title,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color.White),
+                        contentScale = ContentScale.FillWidth,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFull = false }) { Text("关闭") } },
+        )
+    }
 }
 
 @Composable

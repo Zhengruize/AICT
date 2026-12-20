@@ -405,7 +405,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("AI Chat Terminal · 版本 1.4.0", style = MaterialTheme.typography.titleSmall)
+                    Text("AI Chat Terminal · 版本 2.0.0", style = MaterialTheme.typography.titleSmall)
                 }
                 Text(
                     "• 协议：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages\n" +

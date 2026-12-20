@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
@@ -93,6 +94,9 @@ import com.aichat.terminal.data.WebSearchData
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.formatBytes
 import com.aichat.terminal.tools.SvgRenderer
+import com.aichat.terminal.tools.parseArgs
+import com.aichat.terminal.tools.rawStr
+import com.aichat.terminal.tools.str
 import com.aichat.terminal.util.Media
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -507,6 +511,7 @@ fun MessageItem(
     onRegenerate: () -> Unit,
     onEditUserMessage: (ChatMessage) -> Unit = {},
     modifier: Modifier = Modifier,
+    assets: Map<String, ToolAsset> = emptyMap(),
 ) {
     val clipboard = LocalClipboardManager.current
     if (msg.role == Role.USER) {
@@ -554,25 +559,16 @@ fun MessageItem(
         return
     }
 
-    // 助手消息
-    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.size(26.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.Terminal,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        AssistantBody(msg, streaming, phase, isLast, Modifier.weight(1f), onRegenerate)
-    }
+    // 助手消息：单条消息直接委托给整轮容器（兼容旧调用方）
+    AssistantTurnItem(
+        messages = listOf(msg),
+        streamingMessageId = if (streaming) msg.id else null,
+        phase = phase,
+        isLastTurn = isLast,
+        onRegenerate = onRegenerate,
+        modifier = modifier,
+        assets = assets,
+    )
 }
 
 // ---------------- 工具结果卡片 ----------------
@@ -600,7 +596,7 @@ private fun ToolRunCard(run: ToolRun, streaming: Boolean) {
         "draw-svg", "draw-chart", "draw-flow" -> {
             val asset = run.asset
             if (asset != null) {
-                VisualAssetCard(asset = asset, status = run.status, error = run.error)
+                VisualAssetCard(asset = asset, status = run.status, error = run.error, running = streaming && run.status == "running")
             } else {
                 ToolStatusCard(
                     icon = toolIcon(run.name),
@@ -610,7 +606,8 @@ private fun ToolRunCard(run: ToolRun, streaming: Boolean) {
                 )
             }
         }
-        "view-assets" -> ViewAssetCard(run)
+        "view-assets" -> ViewAssetCard(run, streaming)
+        "draft", "read_draft", "edit_draft", "add_assets", "reply" -> WorkflowToolCard(run, streaming)
         else -> ToolStatusCard(
             icon = Icons.Default.Description,
             title = run.name.ifBlank { "工具" },
@@ -623,13 +620,28 @@ private fun ToolRunCard(run: ToolRun, streaming: Boolean) {
 private fun toolIcon(name: String) = when (name) {
     "draw-chart" -> Icons.Default.ShowChart
     "draw-flow" -> Icons.Default.AccountTree
-    else -> Icons.Default.Image
+    "draw-svg" -> Icons.Default.Image
+    "websearch" -> Icons.Default.Public
+    "view-assets" -> Icons.Default.Visibility
+    "draft" -> Icons.Default.Description
+    "read_draft" -> Icons.Default.Visibility
+    "edit_draft" -> Icons.Default.Description
+    "add_assets" -> Icons.Default.Image
+    "reply" -> Icons.Default.Send
+    else -> Icons.Default.Description
 }
 
 private fun toolTitle(name: String) = when (name) {
     "draw-svg" -> "绘制 SVG"
     "draw-chart" -> "绘制图表"
     "draw-flow" -> "绘制流程图"
+    "websearch" -> "联网搜索"
+    "view-assets" -> "查看图片"
+    "draft" -> "打草稿"
+    "read_draft" -> "读草稿"
+    "edit_draft" -> "改草稿"
+    "add_assets" -> "加入素材"
+    "reply" -> "给出答复"
     else -> name
 }
 
@@ -663,88 +675,133 @@ private fun ToolStatusCard(icon: ImageVector, title: String, subtitle: String, e
     }
 }
 
+/** 所有工具与过程卡片统一的折叠头部，默认折叠。 */
 @Composable
-private fun VisualAssetCard(asset: ToolAsset, status: String, error: String?) {
+private fun CollapsibleToolHeader(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    subtitleIsError: Boolean = false,
+    expanded: Boolean,
+    running: Boolean = false,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = iconTint)
+        Spacer(Modifier.width(8.dp))
+        if (running) {
+            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (subtitleIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "折叠" else "展开",
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun VisualAssetCard(
+    asset: ToolAsset,
+    status: String,
+    error: String?,
+    running: Boolean = false,
+) {
+    var expanded by remember(asset.id) { mutableStateOf(false) }
     var bitmap by remember(asset.id, asset.svg) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(asset.id, asset.svg) { mutableStateOf<String?>(null) }
     var showFull by remember(asset.id) { mutableStateOf(false) }
-    LaunchedEffect(asset.id, asset.svg) {
+    LaunchedEffect(expanded, asset.id, asset.svg) {
+        if (!expanded || bitmap != null) return@LaunchedEffect
         val res = withContext(Dispatchers.Default) { SvgRenderer.render(asset.svg, 1200) }
         res.onSuccess { bitmap = it }.onFailure { failed = it.message ?: "渲染失败" }
     }
-    val title = "${toolTitle(asset.kind)} · ${asset.title}"
+    val title = "${toolTitle(asset.kind.let { if (it == "chart") "draw-chart" else if (it == "flow") "draw-flow" else "draw-svg" })} · ${asset.title}"
+    val subtitle = buildString {
+        append(asset.id)
+        if (asset.summary.isNotBlank()) append(" · ").append(asset.summary)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    toolIcon(if (asset.kind == "chart") "draw-chart" else if (asset.kind == "flow") "draw-flow" else "draw-svg"),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                    if (asset.summary.isNotBlank()) {
+            CollapsibleToolHeader(
+                icon = toolIcon(if (asset.kind == "chart") "draw-chart" else if (asset.kind == "flow") "draw-flow" else "draw-svg"),
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = title,
+                subtitle = subtitle,
+                subtitleIsError = status == "error",
+                expanded = expanded,
+                running = running,
+                onToggle = { expanded = !expanded },
+            )
+            AnimatedVisibility(visible = expanded) {
+                val current = bitmap
+                when {
+                    current != null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .padding(bottom = 10.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .clickable { showFull = true },
+                        ) {
+                            Image(
+                                bitmap = current.asImageBitmap(),
+                                contentDescription = asset.title,
+                                modifier = Modifier.fillMaxWidth(),
+                                contentScale = ContentScale.FillWidth,
+                            )
+                        }
+                    }
+                    failed != null -> {
                         Text(
-                            asset.summary,
+                            "预览渲染失败：$failed",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                         )
                     }
-                }
-            }
-            val current = bitmap
-            when {
-                current != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp)
-                            .padding(bottom = 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White)
-                            .clickable { showFull = true },
-                    ) {
-                        Image(
-                            bitmap = current.asImageBitmap(),
-                            contentDescription = asset.title,
-                            modifier = Modifier.fillMaxWidth(),
-                            contentScale = ContentScale.FillWidth,
+                    status == "error" -> {
+                        Text(
+                            error ?: "生成失败",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                         )
                     }
-                }
-                failed != null -> {
-                    Text(
-                        "预览渲染失败：$failed",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    )
-                }
-                status == "error" -> {
-                    Text(
-                        error ?: "生成失败",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(110.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(110.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
                     }
                 }
             }
@@ -770,7 +827,8 @@ private fun VisualAssetCard(asset: ToolAsset, status: String, error: String?) {
 }
 
 @Composable
-private fun ViewAssetCard(run: ToolRun) {
+private fun ViewAssetCard(run: ToolRun, streaming: Boolean) {
+    var expanded by remember(run.id) { mutableStateOf(false) }
     val decoded = remember(run.imagePng) {
         run.imagePng?.let { b64 ->
             runCatching {
@@ -779,67 +837,282 @@ private fun ViewAssetCard(run: ToolRun) {
             }.getOrNull()
         }
     }
+    val assetId = run.viewingAssetId ?: run.asset?.id.orEmpty()
+    val title = "查看图片" + (run.asset?.title?.let { " · $it" } ?: "")
+    val subtitle = buildString {
+        if (assetId.isNotBlank()) append(assetId).append(" · ")
+        append(
+            when {
+                run.status == "error" -> run.error ?: "查看失败"
+                streaming && run.status == "running" -> "正在查看渲染效果…"
+                else -> "模型已查看渲染效果"
+            },
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Visibility,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "查看图片" + (run.asset?.title?.let { " · $it" } ?: ""),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            CollapsibleToolHeader(
+                icon = Icons.Default.Visibility,
+                iconTint = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                title = title,
+                subtitle = subtitle,
+                subtitleIsError = run.status == "error",
+                expanded = expanded,
+                running = streaming && run.status == "running",
+                onToggle = { expanded = !expanded },
+            )
+            AnimatedVisibility(visible = expanded) {
+                if (decoded != null) {
+                    Image(
+                        bitmap = decoded.asImageBitmap(),
+                        contentDescription = run.asset?.title ?: "view-assets 预览",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                            .heightIn(max = 240.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White),
+                        contentScale = ContentScale.Fit,
                     )
+                } else if (run.status == "error") {
                     Text(
-                        if (run.status == "error") (run.error ?: "查看失败") else "模型已查看渲染效果",
+                        run.error ?: "查看失败",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                     )
                 }
             }
-            if (decoded != null) {
-                Spacer(Modifier.height(8.dp))
-                Image(
-                    bitmap = decoded.asImageBitmap(),
-                    contentDescription = run.asset?.title ?: "view-assets 预览",
+        }
+    }
+}
+
+/** 草稿工作流工具的折叠卡片：默认只显示标题与一句话结果，展开查看草稿/参数细节。 */
+@Composable
+private fun WorkflowToolCard(run: ToolRun, streaming: Boolean) {
+    var expanded by remember(run.id) { mutableStateOf(false) }
+    val args = remember(run.arguments) { runCatching { parseArgs(run.arguments) }.getOrDefault(kotlinx.serialization.json.JsonObject(emptyMap())) }
+    val title = toolTitle(run.name)
+    val subtitle = when {
+        run.status == "error" -> run.error ?: "执行失败"
+        run.status == "running" || streaming -> "执行中…"
+        run.name == "draft" -> "已写入草稿（${args.rawStr("content").trim().length} 字符）"
+        run.name == "read_draft" -> "已读取草稿"
+        run.name == "edit_draft" -> "已精确替换"
+        run.name == "add_assets" -> "已插入素材 ${args.str("asset_id")}"
+        run.name == "reply" -> "已发布最终答复"
+        else -> "已完成"
+    }
+    val detail = remember(run, args) {
+        when (run.name) {
+            "draft" -> args.rawStr("content").trim()
+            "edit_draft" -> buildString {
+                append("原文：\n").append(args.rawStr("old_string"))
+                append("\n\n替换为：\n").append(args.rawStr("new_string"))
+                if (run.resultText.isNotBlank()) append("\n\n").append(run.resultText)
+            }
+            "add_assets" -> buildString {
+                append("素材编号：").append(args.str("asset_id")).append('\n')
+                if (args.str("above").isNotEmpty()) append("上文：").append(args.str("above")).append('\n')
+                if (args.str("below").isNotEmpty()) append("下文：").append(args.str("below")).append('\n')
+                if (run.resultText.isNotBlank()) append('\n').append(run.resultText)
+            }
+            else -> run.resultText
+        }.trim()
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            CollapsibleToolHeader(
+                icon = toolIcon(run.name),
+                iconTint = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                title = title,
+                subtitle = subtitle,
+                subtitleIsError = run.status == "error",
+                expanded = expanded,
+                running = run.status == "running" || (streaming && run.status == "running"),
+                onToggle = { expanded = !expanded },
+            )
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = detail.ifBlank { subtitle },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (run.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White),
-                    contentScale = ContentScale.Fit,
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 )
             }
         }
     }
 }
 
+/** reply 之前模型输出的普通文字：默认折叠，展开可看原文。 */
 @Composable
-private fun AssistantBody(
+private fun ProcessTextCard(messageId: String, text: String, streaming: Boolean) {
+    var expanded by remember(messageId) { mutableStateOf(false) }
+    val plain = text.trim()
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            CollapsibleToolHeader(
+                icon = Icons.Default.Description,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                title = if (streaming) "过程文字（生成中…）" else "过程文字",
+                subtitle = if (streaming) "模型正在输出过程说明…" else "答复前模型输出的文字，点击展开查看",
+                expanded = expanded,
+                onToggle = { expanded = !expanded },
+            )
+            AnimatedVisibility(visible = expanded) {
+                SelectionContainer {
+                    MarkdownText(
+                        text = plain,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun aggregateUsage(messages: List<ChatMessage>): Usage? {
+    val usages = messages.mapNotNull { it.usage }.filterNot { it.isEmpty }
+    if (usages.isEmpty()) return null
+    return Usage(
+        inputTokens = usages.sumOf { it.inputTokens },
+        outputTokens = usages.sumOf { it.outputTokens },
+        totalTokens = usages.sumOf { it.totalTokens },
+        reasoningTokens = usages.sumOf { it.reasoningTokens },
+        cachedTokens = usages.sumOf { it.cachedTokens },
+    )
+}
+
+/**
+ * 一次完整问答的助手侧展示：把同一用户消息之后的所有工具循环合并成一条消息，
+ * 只显示一个头像，并在整轮结束后统一显示一次 token 合计、复制、重新生成与模型名。
+ */
+@Composable
+fun AssistantTurnItem(
+    messages: List<ChatMessage>,
+    streamingMessageId: String?,
+    phase: StreamPhase,
+    isLastTurn: Boolean,
+    onRegenerate: () -> Unit,
+    modifier: Modifier = Modifier,
+    assets: Map<String, ToolAsset> = emptyMap(),
+) {
+    val clipboard = LocalClipboardManager.current
+    val anyStreaming = streamingMessageId != null && messages.any { it.id == streamingMessageId }
+    val aggregatedUsage = remember(messages) { aggregateUsage(messages) }
+    val anyStopped = messages.any { it.stopped }
+    val finalText = remember(messages) { messages.lastOrNull { it.content.isNotBlank() }?.content.orEmpty() }
+    val modelName = remember(messages) { messages.lastOrNull { it.modelId.isNotBlank() }?.modelId.orEmpty() }
+    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            modifier = Modifier.size(26.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Terminal,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            messages.forEachIndexed { idx, msg ->
+                AssistantRoundBody(
+                    msg = msg,
+                    streaming = streamingMessageId == msg.id,
+                    phase = phase,
+                    allowRetry = isLastTurn && !anyStreaming && idx == messages.lastIndex,
+                    onRegenerate = onRegenerate,
+                    assets = assets,
+                )
+            }
+            if (!anyStreaming) {
+                UsageLine(aggregatedUsage, anyStopped)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (finalText.isNotBlank()) {
+                        IconButton(
+                            onClick = { clipboard.setText(AnnotatedString(finalText)) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                "复制回复",
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (isLastTurn) {
+                        IconButton(onClick = onRegenerate, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                "重新生成",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (modelName.isNotBlank()) {
+                        Text(
+                            text = modelName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 单个工具循环内的内容，严格按实际执行顺序：搜索 → 思考 → 过程文字 → 工具卡片 → 最终答复。 */
+@Composable
+private fun AssistantRoundBody(
     msg: ChatMessage,
     streaming: Boolean,
     phase: StreamPhase,
-    isLast: Boolean,
-    modifier: Modifier = Modifier,
+    allowRetry: Boolean,
     onRegenerate: () -> Unit,
+    assets: Map<String, ToolAsset> = emptyMap(),
 ) {
-    val clipboard = LocalClipboardManager.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         msg.search?.let { search ->
             WebSearchCard(
                 messageId = msg.id,
                 data = search,
                 searching = streaming && phase == StreamPhase.SEARCHING,
             )
+        }
+        if (msg.reasoning.isNotBlank()) {
+            ReasoningCard(msg.id, msg.reasoning, streaming)
+        }
+        if (msg.processText.isNotBlank()) {
+            ProcessTextCard(msg.id, msg.processText, streaming)
         }
         msg.toolRuns.forEach { run ->
             ToolRunCard(run = run, streaming = streaming && run.status == "running")
@@ -855,16 +1128,13 @@ private fun AssistantBody(
                 )
             }
         }
-        if (msg.reasoning.isNotBlank()) {
-            ReasoningCard(msg.id, msg.reasoning, streaming)
-        }
         if (msg.content.isNotBlank()) {
             // 长按可拖选部分文字，系统选择工具栏提供「复制 / 全选」；下方复制按钮可一键复制全文
             SelectionContainer {
-                MarkdownText(msg.content)
+                MarkdownText(msg.content, assets = assets)
             }
         }
-        if (streaming && msg.content.isBlank() && msg.reasoning.isBlank() && msg.toolRuns.isEmpty() && msg.toolCalls.isEmpty() && phase != StreamPhase.SEARCHING) {
+        if (streaming && msg.content.isBlank() && msg.reasoning.isBlank() && msg.processText.isBlank() && msg.toolRuns.isEmpty() && msg.toolCalls.isEmpty() && phase != StreamPhase.SEARCHING) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
@@ -907,7 +1177,7 @@ private fun AssistantBody(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
                     }
-                    if (isLast && !streaming && msg.content.isBlank() && msg.reasoning.isBlank()) {
+                    if (allowRetry && msg.content.isBlank() && msg.reasoning.isBlank()) {
                         TextButton(
                             onClick = onRegenerate,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -916,41 +1186,6 @@ private fun AssistantBody(
                             Text("重试")
                         }
                     }
-                }
-            }
-        }
-        if (!streaming) {
-            UsageLine(msg.usage, msg.stopped)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (msg.content.isNotBlank()) {
-                    IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(msg.content)) },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.ContentCopy,
-                            "复制回复",
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (isLast) {
-                    IconButton(onClick = onRegenerate, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            "重新生成",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (msg.modelId.isNotBlank()) {
-                    Text(
-                        text = msg.modelId,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    )
                 }
             }
         }

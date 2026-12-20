@@ -3,6 +3,7 @@ package com.aichat.terminal
 import com.aichat.terminal.data.AppSettings
 import com.aichat.terminal.data.ModelConfig
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.tools.AssetRefs
 import com.aichat.terminal.tools.ChartSeries
 import com.aichat.terminal.tools.ChartSpec
 import com.aichat.terminal.tools.Diagrams
@@ -10,6 +11,7 @@ import com.aichat.terminal.tools.FlowEdge
 import com.aichat.terminal.tools.FlowNode
 import com.aichat.terminal.tools.FlowSpec
 import com.aichat.terminal.tools.Tooling
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,6 +28,7 @@ class ToolingTest {
 
         val all = names(AppSettings(searchMode = SearchMode.AUTO), vision, true)
         assertTrue(all.containsAll(listOf("websearch", "draw-svg", "draw-chart", "draw-flow", "view-assets")))
+        assertTrue(all.containsAll(listOf("draft", "read_draft", "edit_draft", "add_assets", "reply")))
 
         // 禁止搜索 → 不提供 websearch
         val off = names(AppSettings(searchMode = SearchMode.OFF), vision, true)
@@ -58,7 +61,30 @@ class ToolingTest {
         val guidance = Tooling.guidance(Tooling.specs(custom, vision, true))
         assertTrue(guidance.contains("draw-flow"))
         assertFalse(guidance.contains("draw-svg"))
+        assertTrue(guidance.contains("reply"))
+        assertTrue(guidance.contains("add_assets"))
         assertTrue(Tooling.guidance(emptyList()).isEmpty())
+
+        // 所有工具关闭 → 连草稿工作流工具也不提供，退回普通对话
+        val none = AppSettings(
+            searchMode = SearchMode.OFF,
+            toolDrawSvg = false,
+            toolDrawChart = false,
+            toolDrawFlow = false,
+            toolViewAssets = false,
+        )
+        assertTrue(names(none, vision, false).isEmpty())
+    }
+
+    @Test
+    fun assetIdsFollowSessionRoundFormat() {
+        assertEquals("svg_001_01", AssetRefs.formatId("svg", 1, 1))
+        assertEquals("chart_002_01", AssetRefs.formatId("chart", 2, 1))
+        assertEquals("flow_004_03", AssetRefs.formatId("flow", 4, 3))
+        assertEquals("svg_012_10", AssetRefs.formatId("svg", 12, 10))
+        val marker = AssetRefs.marker("小猫[草图]", "svg_001_01")
+        assertEquals("![小猫［草图］](asset://svg_001_01)", marker)
+        assertEquals(listOf("svg_001_01"), AssetRefs.extractIds("前文\n\n$marker\n\n后文"))
     }
 
     @Test

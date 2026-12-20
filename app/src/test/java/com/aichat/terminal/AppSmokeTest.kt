@@ -15,10 +15,13 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -166,17 +169,31 @@ class AppSmokeTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/chat/completions") { ex ->
             val callIndex = chatCalls.incrementAndGet()
-            received.set(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val bodyText = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            // 每次提问走两轮：第一轮 draft 打草稿（同时输出思考与过程文字），第二轮 reply 发布答复
+            val group = (callIndex - 1) / 2
+            val step = (callIndex - 1) % 2
+            if (step == 0) received.set(bodyText)
             ex.responseHeaders.add("Content-Type", "text/event-stream")
             ex.sendResponseHeaders(200, 0)
-            val reply = if (callIndex == 1) "你好，这是测试回复。" else "这是分支回复。"
-            val chunks = listOf(
-                """{"choices":[{"delta":{"reasoning_content":"先想一想。"}}]}""",
-                """{"choices":[{"delta":{"content":"$reply"}}]}""",
-                """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
-                """{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20,"completion_tokens_details":{"reasoning_tokens":3}}}""",
-                "[DONE]",
-            )
+            val answer = if (group == 0) "你好，这是测试回复。" else "这是分支回复。"
+            val chunks: List<String> = if (step == 0) {
+                val draftArgs = buildJsonObject { put("content", answer) }.toString()
+                listOf(
+                    """{"choices":[{"delta":{"reasoning_content":"先想一想。"}}]}""",
+                    """{"choices":[{"delta":{"content":"我先打个草稿。"}}]}""",
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_draft_$callIndex","type":"function","function":{"name":"draft","arguments":${JsonPrimitive(draftArgs)}}}]}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                    """{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20,"completion_tokens_details":{"reasoning_tokens":3}}}""",
+                    "[DONE]",
+                )
+            } else {
+                listOf(
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_reply_$callIndex","type":"function","function":{"name":"reply","arguments":"{}"}}]}}]}""",
+                    """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                    "[DONE]",
+                )
+            }
             ex.responseBody.use { out ->
                 for (c in chunks) {
                     out.write(("data: " + c + "\n\n").toByteArray(Charsets.UTF_8))

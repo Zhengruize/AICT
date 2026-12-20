@@ -33,6 +33,7 @@ import com.aichat.terminal.net.ApiClient
 import com.aichat.terminal.net.ChatRequest
 import com.aichat.terminal.net.SearchClient
 import com.aichat.terminal.net.StreamEvent
+import com.aichat.terminal.tools.AssetRefs
 import com.aichat.terminal.tools.ChartSeries
 import com.aichat.terminal.tools.ChartSpec
 import com.aichat.terminal.tools.Diagrams
@@ -44,6 +45,7 @@ import com.aichat.terminal.tools.Tooling
 import com.aichat.terminal.tools.arr
 import com.aichat.terminal.tools.bool
 import com.aichat.terminal.tools.parseArgs
+import com.aichat.terminal.tools.rawStr
 import com.aichat.terminal.tools.str
 import com.aichat.terminal.util.Media
 import kotlinx.coroutines.CancellationException
@@ -110,6 +112,14 @@ private fun findModel(
 }
 
 private const val MAX_TOOL_ROUNDS = 8
+
+/** 一次生成过程中跨工具轮次共享的状态：当前轮次、本轮素材序号、草稿与已发布的答复。 */
+private class ToolRoundState(
+    var round: Int = 0,
+    var assetSeq: Int = 0,
+    var draft: String? = null,
+    var reply: String? = null,
+)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
@@ -817,6 +827,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val sp = currentSearchProvider()
         val searchAvailable = settings.searchMode != SearchMode.OFF && sp != null && searchKey(sp).isNotBlank()
         val tools = Tooling.specs(settings, model, searchAvailable)
+        val hasWorkflow = tools.any { it.name == Tooling.REPLY }
         val toolGuidance = Tooling.guidance(tools)
         val basePrompt = sessionBefore.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
         var systemPrompt = basePrompt
@@ -833,10 +844,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         streamJob = viewModelScope.launch {
             var lastAssistantId: String? = null
             try {
-                var round = 0
+                // 轮数在整个会话内累计：每条助手消息对应一次模型调用，素材编号因此在本会话内唯一
+                var round = sessionBefore.messages.count { it.role == Role.ASSISTANT }
+                var toolRound = 0
                 var firstRound = true
+                val toolState = ToolRoundState()
                 while (true) {
                     round++
+                    toolRound++
+                    toolState.round = round
+                    toolState.assetSeq = 0
+                    val roundText = StringBuilder()
                     val latestSession = _state.value.session?.takeIf { it.id == sessionBefore.id } ?: sessionBefore
                     val assistant = ChatMessage(
                         role = Role.ASSISTANT,
@@ -915,7 +933,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ) { call -> activeCall = call }.collect { ev ->
                         when (ev) {
                             is StreamEvent.Text -> {
-                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = m.content + ev.delta) }
+                                if (hasWorkflow) {
+                                    // 工作流模式下，reply 之前的普通文字只作为过程记录（默认折叠展示）
+                                    roundText.append(ev.delta)
+                                    val snapshot = roundText.toString()
+                                    updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                        if (m.processText == snapshot) m else m.copy(processText = snapshot)
+                                    }
+                                } else {
+                                    updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = m.content + ev.delta) }
+                                }
                                 if (_state.value.phase != StreamPhase.ANSWERING) {
                                     _state.update { s -> if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.ANSWERING) else s }
                                 }
@@ -945,16 +972,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     activeCall = null
 
-                    if (stopRequested || failed || calls.isEmpty()) break
-                    if (round >= MAX_TOOL_ROUNDS) {
+                    if (stopRequested || failed) break
+                    if (calls.isEmpty()) {
+                        if (hasWorkflow) {
+                            // 未按工作流调用 reply：不把普通文字当作答复，直接报错
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                m.copy(error = "模型未按工作流调用 reply 工具发布答复，本轮已中止")
+                            }
+                        }
+                        break
+                    }
+                    if (toolRound >= MAX_TOOL_ROUNDS) {
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
                             m.copy(error = "已达到最大工具调用轮次（$MAX_TOOL_ROUNDS），停止继续调用")
                         }
                         break
                     }
 
-                    // 执行本轮工具调用
-                    for (c in calls) {
+                    // 执行本轮工具调用；若同一轮里同时调用了 reply 与其他工具，先执行其他工具，最后执行 reply
+                    var published = false
+                    val orderedCalls = calls.sortedBy { if (it.name == Tooling.REPLY) 1 else 0 }
+                    for (c in orderedCalls) {
                         if (stopRequested) break
                         val callId = c.id.ifBlank { newId() }
                         val pendingArgs = runCatching { parseArgs(c.arguments) }.getOrDefault(JsonObject(emptyMap()))
@@ -975,15 +1013,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             m.copy(toolRuns = m.toolRuns.filterNot { it.id == callId } + pending)
                         }
                         maybeAutoSave()
-                        val run = executeTool(c, callId, model, settings)
+                        val run = executeTool(c, callId, model, settings, toolState)
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
                             m.copy(toolRuns = m.toolRuns.map { if (it.id == run.id) run else it })
                         }
                         maybeAutoSave()
                         val live = _state.value.session
                         if (live != null && live.id == sessionBefore.id) persistSessionNow(live)
+                        if (c.name == Tooling.REPLY && toolState.reply != null) {
+                            // reply 之后立即结束 agent 循环：直接把草稿作为正式答复
+                            updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = toolState.reply.orEmpty()) }
+                            published = true
+                            break
+                        }
                     }
                     if (stopRequested) break
+                    if (published) break
                     firstRound = false
                 }
             } catch (e: CancellationException) {
@@ -1012,6 +1057,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         error = message,
         resultText = "工具执行失败：$message",
     )
+
+    /** 在草稿中按上文/下文定位并插入素材引用行；上下文必须精确匹配。 */
+    private fun insertAssetMarker(draft: String, aboveRaw: String, belowRaw: String, marker: String): Result<String> {
+        val above = aboveRaw.trim()
+        val below = belowRaw.trim()
+        val pos: Int
+        if (above.isNotEmpty()) {
+            var found = -1
+            var start = 0
+            while (true) {
+                val idx = draft.indexOf(above, start)
+                if (idx < 0) break
+                val end = idx + above.length
+                if (below.isEmpty() || matchesAfter(draft, end, below)) {
+                    found = end
+                    break
+                }
+                start = idx + 1
+            }
+            if (found < 0) {
+                val detail = if (below.isEmpty()) {
+                    "在草稿中找不到上文：「${above.take(60)}」"
+                } else {
+                    "在草稿中找不到上文「${above.take(60)}」且其后紧接下文「${below.take(60)}」的位置"
+                }
+                return Result.failure(IllegalArgumentException("$detail；请先调用 read_draft 核对原文后重试"))
+            }
+            pos = found
+        } else {
+            val idx = draft.indexOf(below)
+            if (idx < 0) {
+                return Result.failure(IllegalArgumentException("在草稿中找不到下文：「${below.take(60)}」；请先调用 read_draft 核对原文后重试"))
+            }
+            pos = idx
+        }
+        val before = draft.substring(0, pos).trimEnd()
+        val after = draft.substring(pos).trimStart()
+        val sb = StringBuilder()
+        if (before.isNotEmpty()) {
+            sb.append(before)
+            sb.append("\n\n")
+        }
+        sb.append(marker)
+        if (after.isNotEmpty()) {
+            sb.append("\n\n")
+            sb.append(after)
+        }
+        return Result.success(sb.toString())
+    }
+
+    /** 判断 start 之后（跳过空白与已有素材引用行）是否紧接 below 文本。 */
+    private fun matchesAfter(draft: String, start: Int, below: String): Boolean {
+        var i = start
+        while (true) {
+            while (i < draft.length && draft[i].isWhitespace()) i++
+            val m = AssetRefs.MARKER_RE.matchAt(draft, i)
+            if (m != null) {
+                i = m.range.last + 1
+                continue
+            }
+            break
+        }
+        return draft.startsWith(below, i)
+    }
 
     private fun currentUserText(): String =
         _state.value.session?.messages?.lastOrNull { it.role == Role.USER }?.content.orEmpty()
@@ -1079,6 +1188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         callId: String,
         model: ModelConfig,
         settings: AppSettings,
+        state: ToolRoundState,
     ): ToolRun {
         val args = parseArgs(call.arguments)
         return try {
@@ -1146,7 +1256,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val rendered = SvgRenderer.render(svg, 1000)
                     if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "SVG 渲染失败")
                     val title = args.str("title").ifBlank { "SVG 图" }
+                    state.assetSeq += 1
+                    val assetId = AssetRefs.formatId("svg", state.round, state.assetSeq)
                     val asset = ToolAsset(
+                        id = assetId,
                         kind = "svg",
                         title = title,
                         svg = svg,
@@ -1158,7 +1271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         arguments = call.arguments,
                         status = "done",
                         asset = asset,
-                        resultText = "已生成并展示图片（asset_id=${asset.id}，标题：$title）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')；否则可继续回答用户。",
+                        resultText = "已生成并展示图片（asset_id=$assetId，标题：$title）。如需检查渲染效果，请调用 view-assets(asset_id='$assetId')；确认后可用 add_assets 将其插入草稿。",
                     )
                 }
 
@@ -1167,7 +1280,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val svg = Diagrams.buildChartSvg(spec).getOrElse { return errorRun(callId, call, it.message ?: "图表生成失败") }
                     val rendered = SvgRenderer.render(svg, 1000)
                     if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "图表渲染失败")
+                    state.assetSeq += 1
+                    val assetId = AssetRefs.formatId("chart", state.round, state.assetSeq)
                     val asset = ToolAsset(
+                        id = assetId,
                         kind = "chart",
                         title = spec.title.ifBlank { "数据图表" },
                         svg = svg,
@@ -1179,7 +1295,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         arguments = call.arguments,
                         status = "done",
                         asset = asset,
-                        resultText = "已生成并展示图表（asset_id=${asset.id}，类型：${spec.type}）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')。",
+                        resultText = "已生成并展示图表（asset_id=$assetId，类型：${spec.type}）。如需检查渲染效果，请调用 view-assets(asset_id='$assetId')；确认后可用 add_assets 将其插入草稿。",
                     )
                 }
 
@@ -1188,7 +1304,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val svg = Diagrams.buildFlowSvg(spec).getOrElse { return errorRun(callId, call, it.message ?: "流程图生成失败") }
                     val rendered = SvgRenderer.render(svg, 1200)
                     if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "流程图渲染失败")
+                    state.assetSeq += 1
+                    val assetId = AssetRefs.formatId("flow", state.round, state.assetSeq)
                     val asset = ToolAsset(
+                        id = assetId,
                         kind = "flow",
                         title = spec.title.ifBlank { "流程图" },
                         svg = svg,
@@ -1200,7 +1319,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         arguments = call.arguments,
                         status = "done",
                         asset = asset,
-                        resultText = "已生成并展示流程图（asset_id=${asset.id}）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')。",
+                        resultText = "已生成并展示流程图（asset_id=$assetId）。如需检查渲染效果，请调用 view-assets(asset_id='$assetId')；确认后可用 add_assets 将其插入草稿。",
                     )
                 }
 
@@ -1219,10 +1338,116 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 asset = asset,
                                 viewingAssetId = asset.id,
                                 imagePng = b64,
-                                resultText = "已渲染图片「${asset.title}」（asset_id=${asset.id}，${w}x${h}px），渲染结果已作为图片附在本工具结果后。请查看图片并判断是否需要调整（如需重画，可再次调用对应绘图工具）。",
+                                resultText = "已渲染图片「${asset.title}」（asset_id=${asset.id}，${w}x${h}px），渲染结果已作为图片附在本工具结果后。请查看图片并判断是否需要调整（如需重画，可再次调用对应绘图工具；确认无误后可用 add_assets 插入草稿）。",
                             )
                         },
                         onFailure = { e -> errorRun(callId, call, "渲染失败：${e.message ?: "未知错误"}") },
+                    )
+                }
+
+                Tooling.DRAFT -> {
+                    val content = args.rawStr("content").trim()
+                    if (content.isBlank()) return errorRun(callId, call, "content 不能为空，请写入完整的草稿正文")
+                    val overwritten = state.draft != null
+                    state.draft = content
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = (if (overwritten) "已覆盖原草稿" else "草稿已创建") +
+                            "（${content.length} 字符）。可调用 add_assets 插入素材、edit_draft 修改、read_draft 核对，完成后调用 reply 发布。",
+                    )
+                }
+
+                Tooling.READ_DRAFT -> {
+                    val draft = state.draft
+                    if (draft.isNullOrBlank()) return errorRun(callId, call, "草稿尚不存在，请先调用 draft 创建草稿")
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = "当前草稿（${draft.length} 字符）：\n<<<DRAFT\n$draft\nDRAFT>>>",
+                    )
+                }
+
+                Tooling.EDIT_DRAFT -> {
+                    val draft = state.draft
+                    if (draft.isNullOrBlank()) return errorRun(callId, call, "草稿不存在：edit_draft 仅在草稿已存在时可用，请先调用 draft 创建草稿")
+                    val oldStr = args.rawStr("old_string")
+                    val newStr = args.rawStr("new_string")
+                    if (oldStr.isEmpty()) return errorRun(callId, call, "old_string 不能为空")
+                    val replaceAll = args.bool("replace_all")
+                    var count = 0
+                    var from = 0
+                    while (true) {
+                        val idx = draft.indexOf(oldStr, from)
+                        if (idx < 0) break
+                        count++
+                        from = idx + oldStr.length.coerceAtLeast(1)
+                    }
+                    when {
+                        count == 0 -> return errorRun(callId, call, "未找到与 old_string 精确匹配的原文，请先调用 read_draft 核对当前草稿后重试")
+                        count > 1 && !replaceAll -> return errorRun(callId, call, "old_string 在草稿中出现 $count 次，请提供更长上下文使其唯一，或设置 replace_all=true")
+                    }
+                    val updated = if (replaceAll) draft.replace(oldStr, newStr) else draft.replaceFirst(oldStr, newStr)
+                    state.draft = updated
+                    val replaced = if (replaceAll) count else 1
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = "草稿已修改（替换 $replaced 处，当前 ${updated.length} 字符）。可调用 read_draft 核对，完成后调用 reply 发布。",
+                    )
+                }
+
+                Tooling.ADD_ASSETS -> {
+                    val draft = state.draft
+                    if (draft.isNullOrBlank()) return errorRun(callId, call, "草稿尚不存在，请先调用 draft 创建草稿后再用 add_assets 插入素材")
+                    val assetId = args.str("asset_id")
+                    if (assetId.isBlank()) return errorRun(callId, call, "asset_id 不能为空，请使用绘图工具返回的素材编号（如 svg_001_01）")
+                    val asset = findAsset(assetId)
+                        ?: return errorRun(callId, call, "找不到素材编号 '$assetId'，请使用绘图工具返回的素材编号（如 svg_001_01）")
+                    val marker = AssetRefs.marker(asset.title, asset.id)
+                    if (draft.contains(marker)) {
+                        return errorRun(callId, call, "素材 $assetId 已在草稿中；如需调整位置，请先用 edit_draft 删除原位置")
+                    }
+                    val above = args.str("above")
+                    val below = args.str("below")
+                    if (above.isEmpty() && below.isEmpty()) {
+                        return errorRun(callId, call, "缺少位置上下文：请提供 above（上文）和/或 below（下文）至少一个")
+                    }
+                    val inserted = insertAssetMarker(draft, above, below, marker)
+                    inserted.fold(
+                        onSuccess = { updated ->
+                            state.draft = updated
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "done",
+                                resultText = "已将素材 $assetId 插入草稿" +
+                                    (if (above.isNotEmpty()) "（上文：${above.take(40)}）" else "") +
+                                    (if (below.isNotEmpty()) "（下文：${below.take(40)}）" else "") +
+                                    "。可调用 read_draft 核对，完成后调用 reply 发布。",
+                            )
+                        },
+                        onFailure = { e -> errorRun(callId, call, e.message ?: "插入素材失败") },
+                    )
+                }
+
+                Tooling.REPLY -> {
+                    val draft = state.draft
+                    if (draft.isNullOrBlank()) return errorRun(callId, call, "草稿不存在或为空，请先调用 draft 写草稿，再调用 reply 发布")
+                    state.reply = draft
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = "已发布最终答复，本轮工具循环结束。",
                     )
                 }
 

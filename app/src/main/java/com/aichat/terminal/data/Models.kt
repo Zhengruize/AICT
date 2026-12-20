@@ -110,6 +110,8 @@ data class ChatMessage(
     val role: Role,
     val content: String = "",
     val reasoning: String = "",
+    /** 助手消息：调用 reply 之前模型输出的普通文字（界面默认折叠展示） */
+    val processText: String = "",
     val attachments: List<Attachment> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val modelId: String = "",
@@ -210,6 +212,7 @@ data class ExportMessage(
     val role: Role,
     val content: String = "",
     val reasoning: String = "",
+    val processText: String = "",
     val createdAt: Long = 0,
     val modelId: String = "",
     val providerName: String = "",

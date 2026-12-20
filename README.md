@@ -1,9 +1,9 @@
 # AI Chat Terminal（Aict）
 
-Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets** 工具。
+Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **1.4.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **2.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -45,7 +45,9 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **GFM 表格**：表头背景、单元格边框、对齐方式、列宽自适应（超宽横向滚动）、单元格内支持行内 Markdown 与公式
   - **LaTeX 公式**：行内 `$...$`、`$$...$$`、`\(...\)`，块级 `$$...$$`、`\[...\]`；使用 `io.github.huarangmeng:latex-renderer`（内置 KaTeX 字体与度量）原生 Compose 绘制，支持 `\frac`、`\sqrt`、`\sum`、`\int`、矩阵、`aligned`、`cases` 等；过宽块级公式可横向滚动，渲染失败时回退显示源码
 - **思考过程**：流式时展开，结束后自动折叠，可点击切换
-- Token 统计：每条回复显示 `↑ 输入 · ↓ 输出 · 思考 · 缓存命中 · 共 N tokens`；会话与设置页累计统计
+- Token 统计：每次完整问答（包含全部工具循环）只在末尾显示一次合计 `↑ 输入 · ↓ 输出 · 思考 · 缓存命中 · 共 N tokens`；会话与设置页累计统计
+- **整轮合并展示**：同一用户消息后的所有工具循环合并为一条助手消息，只显示一个头像；整轮结束后统一显示一次 token 合计、复制、重新生成与模型名
+- **按执行顺序展示**：搜索卡片 → 思考过程 → 过程文字 → 工具卡片（按调用顺序）→ 最终答复正文
 - 多会话管理、重命名、清空、删除；全局 + 会话级系统提示词
 - 导出 / 导入 JSON（含思考过程、Token、附件、搜索来源、工具调用记录与生成的图表资产）
 - 错误处理：HTTP 错误、网络错误、协议不支持等显示在消息气泡并可重试
@@ -74,9 +76,18 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 | `draw-chart` | 结构化数据绘制 `bar` / `line` / `area` / `pie` / `doughnut` 图表（自动生成 SVG：坐标轴、网格、图例、数值刻度、中文字体） |
 | `draw-flow` | 节点 + 连线自动分层布局绘制流程图 / 框图 / 架构图（TD / LR，支持 box / round / diamond / circle / start / end 与连线标签） |
 | `view-assets` | 将已生成的图片渲染为 PNG，作为视觉输入回传给**支持视觉的模型**，用于检查排版与改进；非视觉模型不会获得该工具 |
+| `draft` | 打草稿：写入完整 Markdown 草稿；草稿已存在时再次调用直接覆盖 |
+| `read_draft` | 读取当前草稿全文 |
+| `edit_draft` | 修改草稿（仅草稿存在时可用）：按 `old_string` / `new_string` 精确匹配替换，默认要求唯一匹配，可设 `replace_all` |
+| `add_assets` | 把素材按编号与上下文（`above` 上文 / `below` 下文，至少一个）插入草稿指定位置 |
+| `reply` | 把当前草稿直接作为正式答复发布，调用后本轮工具循环立即结束 |
 
-- 在「设置 → 工具」中可单独开关 `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`，不开启的工具不会发送给模型
-- 工具执行记录随消息持久化：来源卡片、图表 / 流程图 / SVG 预览卡片、view-assets 缩略图；导出 / 导入会一并保留
+- 在「设置 → 工具」中可单独开关 `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`，不开启的工具不会发送给模型；只要启用任一工具，就会自动附带 5 个草稿工作流工具，全部关闭则退回普通对话
+- **素材编号**：`前缀_轮数_本轮第几个`，如 `svg_001_01`、`chart_002_01`、`flow_004_03`；轮数在整个会话内累计（每条助手消息对应一次模型调用），本轮序号从 `01` 起按成功生成的素材递增
+- **草稿工作流**：系统提示要求「先做素材 → `draft` 打草稿 → `add_assets` 插入素材 → 需要时 `read_draft` / `edit_draft` → `reply` 发布」；`reply` 之前的普通输出只作为折叠的「过程文字」，未调用 `reply` 结束本轮会直接报错
+- **默认折叠**：所有工具卡片（绘图、查看图片、草稿、读/改草稿、加入素材、给出答复）与过程文字卡片默认折叠，点击展开；展开绘图卡片时才渲染图片
+- 最终答复中的素材按插入位置渲染为图片块（点击可全屏），素材编号显示在图片下方
+- 工具执行记录随消息持久化：来源卡片、图表 / 流程图 / SVG 预览卡片、view-assets 缩略图、草稿工作流记录；导出 / 导入会一并保留
 - `view-assets` 图像回传：Chat / Responses 在工具结果后追加一条图片 user 消息；Anthropic 直接放入 `tool_result` 的 content 数组
 
 ### 界面
@@ -122,7 +133,7 @@ AIChatTerminal/
 │   ├── tools/Tooling.kt         工具定义（JSON Schema）、系统提示与参数解析
 │   ├── util/Media.kt            图片压缩、文件导入、WAV 录音、缩略图
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
-├── app/src/test/                36 个测试
+├── app/src/test/                39 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -142,19 +153,20 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（36 个）
+### 测试（39 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
 | `ApiClientTest` | 13 | Base URL 归一化；三协议请求体构建（system、历史合并、多模态、params 保护字段）；三协议 SSE（文本 / reasoning / usage / 错误 / fallback）；**工具定义与工具历史三协议构建**；**三协议流式工具调用解析** |
 | `LogicTest` | 7 | 能力推断；预置提供商与搜索服务；附件能力随协议变化；Markdown 解析（表格、块级公式、引用递归、行内公式与货币符号区分、代码块不解析 `$`）；导出 roundtrip；配置迁移 |
-| `ToolingTest` | 3 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
+| `ToolingTest` | 4 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化（含草稿工作流工具）；素材编号格式；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
 | `SearchClientTest` | 6 | 搜索端点归一化；DeepSeek / Tavily 请求体与结果解析；本地 HTTP 往返；错误信息；上下文块生成 |
 | `RepositoryTest`（Robolectric） | 2 | 导出 / 导入往返（附件、usage、思考过程、工具记录）、ID 冲突、非法输入；会话元数据 |
 | `MarkdownRenderTest`（Robolectric + Compose UI） | 2 | Markdown 表格 / 引用 / 行内公式 / 块级公式渲染（不显示原始管道符与定界符）；生成的图表 / 流程图 / 自定义 SVG 经 AndroidSVG 渲染为位图与 PNG base64 |
-| `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话 → 思考过程折叠 → 长按编辑并创建分支 |
+| `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话（`draft → reply`）→ 思考过程折叠 → 长按编辑并创建分支 |
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 设置中配置搜索端点 → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |
-| `ToolLoopSmokeTest`（Robolectric + Compose UI） | 1 | 模型第一轮返回 `draw-chart` 工具调用 → 应用本地生成图表资产 → 第二轮请求携带 `tool_calls` + `role=tool` 结果 → 界面收到最终回答 |
+| `ToolLoopSmokeTest`（Robolectric + Compose UI） | 1 | 端到端四轮工作流：`draw-chart` 生成 `chart_001_01` → `draft` 打草稿 → `add_assets` 按上下文插入素材 → `reply` 发布答复并结束循环；校验请求历史中的工具结果与素材编号 |
+| `CollapsibleCardsTest`（Robolectric + Compose UI） | 2 | 素材卡片 / 工作流卡片 / 过程文字默认折叠、点击展开；多轮助手消息合并展示（单一总结、合计 token、执行顺序 思考 → 过程文字 → 工具 → 答复） |
 
 ---
 
