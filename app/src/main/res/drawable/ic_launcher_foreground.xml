@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- window frame -->
+    <path
+        android:pathData="M33,34 H75 A7,7 0 0 1 82,41 V67 A7,7 0 0 1 75,74 H33 A7,7 0 0 1 26,67 V41 A7,7 0 0 1 33,34 Z"
+        android:strokeWidth="3"
+        android:strokeColor="#2FBF7A"
+        android:strokeAlpha="0.55"
+        android:fillColor="#00000000" />
+    <!-- top bar dots -->
+    <path
+        android:pathData="M34,40.5 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
+        android:fillColor="#2FBF7A" />
+    <path
+        android:pathData="M40,40.5 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
+        android:fillColor="#2FBF7A" />
+    <path
+        android:pathData="M46,40.5 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
+        android:fillColor="#2FBF7A" />
+    <!-- prompt chevron -->
+    <path
+        android:pathData="M39,49 L50,57.5 L39,66"
+        android:strokeWidth="5.5"
+        android:strokeColor="#3DFF9A"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- cursor / underscore -->
+    <path
+        android:pathData="M55,65.5 H70"
+        android:strokeWidth="5.5"
+        android:strokeColor="#3DFF9A"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

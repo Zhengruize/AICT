@@ -1,0 +1,238 @@
+package com.aichat.terminal.data
+
+import android.content.Context
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import java.io.File
+import java.util.Base64
+
+fun attachmentLabel(a: Attachment): String = when (a.type) {
+    AttachmentType.IMAGE -> "图片"
+    AttachmentType.PDF -> a.name.ifBlank { "PDF" }
+    AttachmentType.AUDIO -> "音频"
+    AttachmentType.VIDEO -> "视频"
+    AttachmentType.TEXT -> a.name.ifBlank { "文本" }
+}
+
+fun formatBytes(bytes: Long): String = when {
+    bytes <= 0 -> ""
+    bytes < 1024 -> "${bytes} B"
+    bytes < 1024 * 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> String.format("%.2f MB", bytes / (1024.0 * 1024.0))
+}
+
+class Repository(context: Context) {
+    private val appContext = context.applicationContext
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+        explicitNulls = false
+    }
+    private val rootDir = File(appContext.filesDir, "data").apply { mkdirs() }
+    private val sessionsDir = File(rootDir, "sessions").apply { mkdirs() }
+    val attachmentsDir = File(appContext.filesDir, "attachments").apply { mkdirs() }
+    private val configFile = File(rootDir, "config.json")
+
+    // ---------------- 配置 ----------------
+
+    fun loadConfig(): StoredConfig? = runCatching {
+        if (configFile.exists()) json.decodeFromString<StoredConfig>(configFile.readText()) else null
+    }.getOrNull()
+
+    fun saveConfig(config: StoredConfig) {
+        writeAtomic(configFile, json.encodeToString(config))
+    }
+
+    private fun writeAtomic(file: File, text: String) {
+        runCatching {
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+        }
+    }
+
+    // ---------------- 会话 ----------------
+
+    fun saveSession(session: ChatSession) {
+        writeAtomic(File(sessionsDir, "${session.id}.json"), json.encodeToString(session))
+    }
+
+    fun loadSession(id: String): ChatSession? = runCatching {
+        val f = File(sessionsDir, "$id.json")
+        if (f.exists()) json.decodeFromString<ChatSession>(f.readText()) else null
+    }.getOrNull()
+
+    fun listSessions(): List<ChatSession> =
+        sessionsDir.listFiles { f -> f.name.endsWith(".json") }
+            ?.mapNotNull { f -> runCatching { json.decodeFromString<ChatSession>(f.readText()) }.getOrNull() }
+            ?.sortedByDescending { it.updatedAt }
+            ?: emptyList()
+
+    fun sessionMetas(): List<SessionMeta> = listSessions().map { it.toMeta() }
+
+    private fun ChatSession.toMeta(): SessionMeta {
+        val last = messages.lastOrNull()
+        val preview = when {
+            last == null -> "空会话"
+            last.content.isNotBlank() -> last.content.replace('\n', ' ').take(90)
+            last.attachments.isNotEmpty() -> "[${last.attachments.joinToString("、") { attachmentLabel(it) }}]"
+            last.error != null -> last.error
+            else -> "空会话"
+        }
+        return SessionMeta(
+            id = id,
+            title = title,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+            messageCount = messages.size,
+            tokens = messages.sumOf { it.usage?.totalTokens ?: 0 },
+            preview = preview,
+        )
+    }
+
+    fun deleteSession(id: String) {
+        runCatching {
+            val f = File(sessionsDir, "$id.json")
+            if (f.exists()) f.delete()
+        }
+    }
+
+    fun deleteAllSessions() {
+        runCatching {
+            sessionsDir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    // ---------------- 导出 / 导入 ----------------
+
+    fun exportSessions(sessions: List<ChatSession>): String {
+        val bundle = ExportBundle(
+            sessions = sessions.map { s ->
+                ExportSession(
+                    id = s.id,
+                    title = s.title,
+                    systemPrompt = s.systemPrompt,
+                    createdAt = s.createdAt,
+                    updatedAt = s.updatedAt,
+                    messages = s.messages.map { m ->
+                        ExportMessage(
+                            id = m.id,
+                            role = m.role,
+                            content = m.content,
+                            reasoning = m.reasoning,
+                            createdAt = m.createdAt,
+                            modelId = m.modelId,
+                            providerName = m.providerName,
+                            usage = m.usage,
+                            stopped = m.stopped,
+                            attachments = m.attachments.map { a -> toExportAttachment(a) },
+                            webSearchRequested = m.webSearchRequested,
+                            search = m.search,
+                            toolCalls = m.toolCalls,
+                            toolRuns = m.toolRuns,
+                        )
+                    },
+                )
+            },
+        )
+        return json.encodeToString(bundle)
+    }
+
+    private fun toExportAttachment(a: Attachment): ExportAttachment {
+        val bytes = if (a.type == AttachmentType.TEXT) null else runCatching {
+            File(a.path).takeIf { it.exists() }?.readBytes()
+        }.getOrNull()
+        return ExportAttachment(
+            type = a.type,
+            name = a.name,
+            mime = a.mime,
+            text = a.text,
+            data = bytes?.let { Base64.getEncoder().encodeToString(it) },
+            sizeBytes = a.sizeBytes,
+            durationMs = a.durationMs,
+            width = a.width,
+            height = a.height,
+        )
+    }
+
+    /** 支持完整导出文件（含 sessions 数组）或单个会话对象。返回导入后的会话列表 */
+    fun importSessions(text: String): List<ChatSession> {
+        val obj = json.parseToJsonElement(text).jsonObject
+        val arr: JsonArray = when {
+            obj["sessions"] != null -> obj["sessions"]!!.jsonArray
+            obj["messages"] != null -> JsonArray(listOf(obj))
+            else -> throw IllegalArgumentException("不是有效的会话导出文件（缺少 sessions / messages 字段）")
+        }
+        val exports = arr.map { json.decodeFromJsonElement<ExportSession>(it) }
+        return exports.map { e -> importOne(e) }
+    }
+
+    private fun importOne(e: ExportSession): ChatSession {
+        val id = if (loadSession(e.id) == null) e.id else newId()
+        val msgs = e.messages.map { m ->
+            ChatMessage(
+                id = m.id,
+                role = m.role,
+                content = m.content,
+                reasoning = m.reasoning,
+                attachments = m.attachments.map { a -> importAttachment(a) },
+                createdAt = m.createdAt,
+                modelId = m.modelId,
+                providerName = m.providerName,
+                usage = m.usage,
+                stopped = m.stopped,
+                webSearchRequested = m.webSearchRequested,
+                search = m.search,
+                toolCalls = m.toolCalls,
+                toolRuns = m.toolRuns,
+            )
+        }
+        val s = ChatSession(
+            id = id,
+            title = e.title.ifBlank { "导入的会话" },
+            systemPrompt = e.systemPrompt,
+            createdAt = e.createdAt,
+            updatedAt = e.updatedAt,
+            messages = msgs,
+        )
+        saveSession(s)
+        return s
+    }
+
+    private fun importAttachment(a: ExportAttachment): Attachment {
+        if (a.type == AttachmentType.TEXT) {
+            return Attachment(type = a.type, name = a.name, mime = a.mime, text = a.text, sizeBytes = a.sizeBytes)
+        }
+        val data = a.data ?: return Attachment(type = a.type, name = a.name, mime = a.mime)
+        val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrNull()
+            ?: return Attachment(type = a.type, name = a.name, mime = a.mime)
+        val ext = when (a.type) {
+            AttachmentType.IMAGE -> if (a.mime.contains("png")) "png" else "jpg"
+            AttachmentType.PDF -> "pdf"
+            AttachmentType.AUDIO -> if (a.mime.contains("mpeg") || a.name.endsWith(".mp3")) "mp3" else "wav"
+            AttachmentType.VIDEO -> "mp4"
+            AttachmentType.TEXT -> "txt"
+        }
+        val f = File(attachmentsDir, "imp_${newId()}.$ext")
+        return runCatching {
+            f.writeBytes(bytes)
+            Attachment(
+                type = a.type,
+                name = a.name,
+                mime = a.mime,
+                path = f.absolutePath,
+                text = a.text,
+                sizeBytes = bytes.size.toLong(),
+                durationMs = a.durationMs,
+                width = a.width,
+                height = a.height,
+            )
+        }.getOrElse { Attachment(type = a.type, name = a.name, mime = a.mime) }
+    }
+}

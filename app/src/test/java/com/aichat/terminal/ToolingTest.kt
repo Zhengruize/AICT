@@ -1,0 +1,130 @@
+package com.aichat.terminal
+
+import com.aichat.terminal.data.AppSettings
+import com.aichat.terminal.data.ModelConfig
+import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.tools.ChartSeries
+import com.aichat.terminal.tools.ChartSpec
+import com.aichat.terminal.tools.Diagrams
+import com.aichat.terminal.tools.FlowEdge
+import com.aichat.terminal.tools.FlowNode
+import com.aichat.terminal.tools.FlowSpec
+import com.aichat.terminal.tools.Tooling
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolingTest {
+
+    private fun names(settings: AppSettings, model: ModelConfig, search: Boolean) =
+        Tooling.specs(settings, model, search).map { it.name }
+
+    @Test
+    fun specsRespectSettingsAndVision() {
+        val vision = ModelConfig(id = "v", vision = true)
+        val textOnly = ModelConfig(id = "t", vision = false)
+
+        val all = names(AppSettings(searchMode = SearchMode.AUTO), vision, true)
+        assertTrue(all.containsAll(listOf("websearch", "draw-svg", "draw-chart", "draw-flow", "view-assets")))
+
+        // 禁止搜索 → 不提供 websearch
+        val off = names(AppSettings(searchMode = SearchMode.OFF), vision, true)
+        assertFalse("websearch" in off)
+
+        // 搜索 Key 不可用 → 不提供 websearch
+        val noKey = names(AppSettings(searchMode = SearchMode.AUTO), vision, false)
+        assertFalse("websearch" in noKey)
+
+        // 非视觉模型 → 不提供 view-assets，但其它绘图工具仍可用
+        val noVision = names(AppSettings(), textOnly, false)
+        assertFalse("view-assets" in noVision)
+        assertTrue("draw-chart" in noVision)
+
+        // 用户关闭某个工具 → 不出现在工具列表
+        val custom = AppSettings(
+            searchMode = SearchMode.OFF,
+            toolDrawSvg = false,
+            toolDrawChart = false,
+            toolDrawFlow = true,
+            toolViewAssets = true,
+        )
+        val customNames = names(custom, vision, true)
+        assertFalse("draw-svg" in customNames)
+        assertFalse("draw-chart" in customNames)
+        assertTrue("draw-flow" in customNames)
+        assertTrue("view-assets" in customNames)
+
+        // 指导语只包含已启用的工具
+        val guidance = Tooling.guidance(Tooling.specs(custom, vision, true))
+        assertTrue(guidance.contains("draw-flow"))
+        assertFalse(guidance.contains("draw-svg"))
+        assertTrue(Tooling.guidance(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun chartSvgSupportsAllTypesAndValidatesInput() {
+        val labels = listOf("一月", "二月", "三月")
+        val series = listOf(ChartSeries("销量", listOf(12.0, 34.5, 21.0)), ChartSeries("成本", listOf(5.0, 8.0, 9.5)))
+        listOf("bar", "line", "area").forEach { type ->
+            val svg = Diagrams.buildChartSvg(ChartSpec(type, "月度趋势 <test>", labels, series, "月份", "万元")).getOrThrow()
+            assertTrue(svg.startsWith("<svg"))
+            assertTrue(svg.contains("月度趋势 &lt;test&gt;"))
+            assertTrue(svg.contains("一月"))
+            assertTrue(svg.contains("销量"))
+        }
+        listOf("pie", "doughnut", "donut").forEach { type ->
+            val svg = Diagrams.buildChartSvg(
+                ChartSpec(type, "占比", listOf("A", "B", "C"), listOf(ChartSeries("份额", listOf(50.0, 30.0, 20.0)))),
+            ).getOrThrow()
+            assertTrue(svg.contains("path"))
+            assertTrue(svg.contains("50.0%"))
+        }
+        // 数据长度不一致 / 未知类型 / 负数饼图 都返回失败
+        assertTrue(Diagrams.buildChartSvg(ChartSpec("bar", "", labels, listOf(ChartSeries("x", listOf(1.0))))).isFailure)
+        assertTrue(Diagrams.buildChartSvg(ChartSpec("radar", "", labels, series)).isFailure)
+        assertTrue(
+            Diagrams.buildChartSvg(
+                ChartSpec("pie", "", labels, listOf(ChartSeries("x", listOf(-1.0, 2.0, 3.0)))),
+            ).isFailure,
+        )
+    }
+
+    @Test
+    fun flowSvgSupportsDirectionsAndShapes() {
+        val nodes = listOf(
+            FlowNode("start", "开始", "start"),
+            FlowNode("q", "有缓存?", "diamond"),
+            FlowNode("a", "读取缓存", "box"),
+            FlowNode("b", "请求接口", "round"),
+            FlowNode("end", "结束", "end"),
+        )
+        val edges = listOf(
+            FlowEdge("start", "q"),
+            FlowEdge("q", "a", "是"),
+            FlowEdge("q", "b", "否"),
+            FlowEdge("a", "end"),
+            FlowEdge("b", "end"),
+        )
+        val td = Diagrams.buildFlowSvg(FlowSpec("请求流程", "TD", nodes, edges)).getOrThrow()
+        assertTrue(td.contains("请求流程"))
+        assertTrue(td.contains("有缓存?"))
+        assertTrue(td.contains("<polygon"))
+        assertTrue(td.contains("marker-end"))
+        assertTrue(td.contains("是"))
+
+        val lr = Diagrams.buildFlowSvg(FlowSpec("横向", "LR", nodes, edges)).getOrThrow()
+        assertTrue(lr.contains("横向"))
+        assertTrue(lr.contains("开始"))
+
+        // 引用不存在的节点 → 失败
+        assertTrue(
+            Diagrams.buildFlowSvg(FlowSpec("", "TD", nodes, listOf(FlowEdge("start", "ghost")))).isFailure,
+        )
+        // 重复 id → 失败
+        assertTrue(
+            Diagrams.buildFlowSvg(
+                FlowSpec("", "TD", listOf(FlowNode("a", "A"), FlowNode("a", "B")), emptyList()),
+            ).isFailure,
+        )
+    }
+}

@@ -1,0 +1,1342 @@
+package com.aichat.terminal
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.aichat.terminal.data.ApiProtocol
+import com.aichat.terminal.data.AppSettings
+import com.aichat.terminal.data.Attachment
+import com.aichat.terminal.data.AttachmentType
+import com.aichat.terminal.data.ChatMessage
+import com.aichat.terminal.data.ChatSession
+import com.aichat.terminal.data.ModelConfig
+import com.aichat.terminal.data.Presets
+import com.aichat.terminal.data.ProviderConfig
+import com.aichat.terminal.data.Repository
+import com.aichat.terminal.data.Role
+import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.data.SearchProviderConfig
+import com.aichat.terminal.data.SearchProviderKind
+import com.aichat.terminal.data.SearchResult
+import com.aichat.terminal.data.SecretStore
+import com.aichat.terminal.data.SessionMeta
+import com.aichat.terminal.data.StoredConfig
+import com.aichat.terminal.data.ToolAsset
+import com.aichat.terminal.data.ToolCall
+import com.aichat.terminal.data.ToolRun
+import com.aichat.terminal.data.WebSearchData
+import com.aichat.terminal.data.attachmentLabel
+import com.aichat.terminal.data.newId
+import com.aichat.terminal.data.supports
+import com.aichat.terminal.net.ApiClient
+import com.aichat.terminal.net.ChatRequest
+import com.aichat.terminal.net.SearchClient
+import com.aichat.terminal.net.StreamEvent
+import com.aichat.terminal.tools.ChartSeries
+import com.aichat.terminal.tools.ChartSpec
+import com.aichat.terminal.tools.Diagrams
+import com.aichat.terminal.tools.FlowEdge
+import com.aichat.terminal.tools.FlowNode
+import com.aichat.terminal.tools.FlowSpec
+import com.aichat.terminal.tools.SvgRenderer
+import com.aichat.terminal.tools.Tooling
+import com.aichat.terminal.tools.arr
+import com.aichat.terminal.tools.bool
+import com.aichat.terminal.tools.parseArgs
+import com.aichat.terminal.tools.str
+import com.aichat.terminal.util.Media
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.Call
+import java.io.File
+
+sealed interface Route {
+    data class Tabs(val tab: Tab) : Route
+    data class Chat(val sessionId: String) : Route
+    data class ProviderEdit(val providerId: String) : Route
+    data object SearchProviders : Route
+    data class SearchProviderEdit(val searchId: String) : Route
+}
+
+enum class Tab { CHATS, PROVIDERS, SETTINGS }
+
+enum class StreamPhase { IDLE, SEARCHING, WAITING, THINKING, ANSWERING }
+
+data class AppUiState(
+    val ready: Boolean = false,
+    val settings: AppSettings = AppSettings(),
+    val providers: List<ProviderConfig> = emptyList(),
+    val searchProviders: List<SearchProviderConfig> = emptyList(),
+    val sessions: List<SessionMeta> = emptyList(),
+    val session: ChatSession? = null,
+    val route: Route = Route.Tabs(Tab.CHATS),
+    val streamingSessionId: String? = null,
+    val streamingMessageId: String? = null,
+    val phase: StreamPhase = StreamPhase.IDLE,
+)
+
+private data class InitResult(
+    val providers: List<ProviderConfig>,
+    val searchProviders: List<SearchProviderConfig>,
+    val settings: AppSettings,
+    val metas: List<SessionMeta>,
+)
+
+private fun findModel(
+    providers: List<ProviderConfig>,
+    providerId: String?,
+    modelId: String?,
+): Pair<ProviderConfig, ModelConfig>? {
+    val p = providers.firstOrNull { it.id == providerId } ?: return null
+    val m = p.models.firstOrNull { it.id == modelId } ?: return null
+    return p to m
+}
+
+private const val MAX_TOOL_ROUNDS = 8
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = Repository(app)
+    private val secrets = SecretStore(app)
+
+    private val _state = MutableStateFlow(AppUiState())
+    val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val keyCache = mutableMapOf<String, String>()
+    private val searchKeyCache = mutableMapOf<String, String>()
+    private val saveMutex = Mutex()
+    private var streamJob: Job? = null
+    private var activeCall: Call? = null
+
+    @Volatile
+    private var stopRequested = false
+
+    @Volatile
+    private var lastAutoSaveAt = 0L
+
+    init {
+        viewModelScope.launch {
+            val init = withContext(Dispatchers.IO) {
+                val raw = repo.loadConfig()
+                val cfg = raw?.let { Presets.migrateConfig(it) }
+                val loadedProviders = cfg?.providers?.takeIf { it.isNotEmpty() } ?: Presets.defaultProviders()
+                val loadedSearch = cfg?.searchProviders?.takeIf { it.isNotEmpty() } ?: Presets.defaultSearchProviders()
+                var s = cfg?.settings ?: AppSettings(
+                    currentProviderId = Presets.defaultProviderId(),
+                    currentModelId = Presets.defaultModelId(),
+                    searchProviderId = Presets.defaultSearchProviderId(),
+                )
+                if (loadedSearch.none { it.id == s.searchProviderId }) {
+                    s = s.copy(searchProviderId = loadedSearch.firstOrNull()?.id)
+                }
+                if (findModel(loadedProviders, s.currentProviderId, s.currentModelId) == null) {
+                    val first = loadedProviders.firstOrNull { it.enabled && it.models.isNotEmpty() }
+                        ?: loadedProviders.firstOrNull { it.models.isNotEmpty() }
+                    s = s.copy(
+                        currentProviderId = first?.id,
+                        currentModelId = first?.models?.firstOrNull()?.id,
+                    )
+                }
+                val finalCfg = StoredConfig(
+                    version = Presets.CONFIG_VERSION,
+                    providers = loadedProviders,
+                    settings = s,
+                    searchProviders = loadedSearch,
+                )
+                if (raw == null || finalCfg != raw) {
+                    runCatching { repo.saveConfig(finalCfg) }
+                }
+                InitResult(loadedProviders, loadedSearch, s, repo.sessionMetas())
+            }
+            _state.update {
+                it.copy(
+                    ready = true,
+                    providers = init.providers,
+                    searchProviders = init.searchProviders,
+                    settings = init.settings,
+                    sessions = init.metas,
+                )
+            }
+        }
+    }
+
+    // ---------------- 基础 ----------------
+
+    fun toast(message: String) {
+        _events.tryEmit(message)
+    }
+
+    fun apiKey(providerId: String): String =
+        keyCache.getOrPut(providerId) { runCatching { secrets.get(providerId) }.getOrDefault("") }
+
+    fun keyConfigured(providerId: String): Boolean = apiKey(providerId).isNotBlank()
+
+    private fun explicitSearchKey(id: String): String =
+        searchKeyCache.getOrPut(id) { runCatching { secrets.get("search:$id") }.getOrDefault("") }
+
+    /** 是否为搜索服务单独填写过 API Key（不含复用 DeepSeek 提供商 Key 的情况） */
+    fun hasOwnSearchKey(id: String): Boolean = explicitSearchKey(id).isNotBlank()
+
+    /** 搜索服务单独保存的 API Key（不包含复用回退） */
+    fun ownSearchKey(id: String): String = explicitSearchKey(id)
+
+    /**
+     * 实际用于搜索的 API Key：搜索服务自己的 Key 优先；
+     * DeepSeek 搜索未单独填写时，复用 DeepSeek 提供商的 Key。
+     */
+    fun searchKey(p: SearchProviderConfig): String {
+        val own = explicitSearchKey(p.id)
+        if (own.isNotBlank()) return own
+        return if (p.kind == SearchProviderKind.DEEPSEEK) apiKey(Presets.DEEPSEEK_ID) else ""
+    }
+
+    fun searchKeyConfigured(p: SearchProviderConfig): Boolean = searchKey(p).isNotBlank()
+
+    fun currentSearchProvider(): SearchProviderConfig? {
+        val st = _state.value
+        return st.searchProviders.firstOrNull { it.id == st.settings.searchProviderId }
+            ?: st.searchProviders.firstOrNull()
+    }
+
+    fun currentSelection(): Pair<ProviderConfig, ModelConfig>? {
+        val st = _state.value
+        return findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+    }
+
+    // ---------------- 配置持久化 ----------------
+
+    private fun persistConfig() {
+        val st = _state.value
+        val cfg = StoredConfig(
+            version = Presets.CONFIG_VERSION,
+            providers = st.providers,
+            settings = st.settings,
+            searchProviders = st.searchProviders,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            saveMutex.withLock { runCatching { repo.saveConfig(cfg) } }
+        }
+    }
+
+    private fun persistSession(session: ChatSession) {
+        viewModelScope.launch(Dispatchers.IO) {
+            saveMutex.withLock { runCatching { repo.saveSession(session) } }
+        }
+    }
+
+    private suspend fun persistSessionNow(session: ChatSession) {
+        withContext(Dispatchers.IO) {
+            saveMutex.withLock { runCatching { repo.saveSession(session) } }
+        }
+    }
+
+    private fun maybeAutoSave() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSaveAt < 1500) return
+        lastAutoSaveAt = now
+        val s = _state.value.session ?: return
+        persistSession(s)
+    }
+
+    private fun refreshSessions() {
+        viewModelScope.launch {
+            val metas = withContext(Dispatchers.IO) { runCatching { repo.sessionMetas() }.getOrDefault(emptyList()) }
+            _state.update { it.copy(sessions = metas) }
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        _state.update { it.copy(settings = transform(it.settings)) }
+        persistConfig()
+    }
+
+    // ---------------- 导航 ----------------
+
+    fun selectTab(tab: Tab) {
+        _state.update { it.copy(route = Route.Tabs(tab)) }
+    }
+
+    fun back() {
+        when (val r = _state.value.route) {
+            is Route.Chat -> leaveChat()
+            is Route.ProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS)) }
+            is Route.SearchProviders -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
+            is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.SearchProviders) }
+            is Route.Tabs -> if (r.tab != Tab.CHATS) _state.update { it.copy(route = Route.Tabs(Tab.CHATS)) }
+        }
+    }
+
+    private fun leaveChat() {
+        val job = streamJob
+        if (job != null && !job.isCompleted && _state.value.streamingSessionId == _state.value.session?.id) {
+            stopGeneration()
+            viewModelScope.launch {
+                runCatching { job.join() }
+                _state.update { it.copy(route = Route.Tabs(Tab.CHATS), session = null) }
+                refreshSessions()
+            }
+        } else {
+            _state.update { it.copy(route = Route.Tabs(Tab.CHATS), session = null) }
+            refreshSessions()
+        }
+    }
+
+    fun openProviderEdit(providerId: String) {
+        _state.update { it.copy(route = Route.ProviderEdit(providerId)) }
+    }
+
+    fun openSearchProviders() {
+        _state.update { it.copy(route = Route.SearchProviders) }
+    }
+
+    fun openSearchProviderEdit(searchId: String) {
+        _state.update { it.copy(route = Route.SearchProviderEdit(searchId)) }
+    }
+
+    /** 从会话页 / 设置页进入联网搜索管理（会正确结束当前会话的流式输出） */
+    fun openSearchProvidersFromChat() {
+        val st = _state.value
+        val target: Route = Route.SearchProviders
+        if (st.route !is Route.Chat) {
+            _state.update { it.copy(route = target) }
+            return
+        }
+        val job = streamJob
+        if (job != null && !job.isCompleted && st.streamingSessionId == st.session?.id) {
+            stopGeneration()
+            viewModelScope.launch {
+                runCatching { job.join() }
+                _state.update { it.copy(route = target, session = null) }
+                refreshSessions()
+            }
+        } else {
+            _state.update { it.copy(route = target, session = null) }
+            refreshSessions()
+        }
+    }
+
+    /** 从会话页直接跳到某个 Tab（会正确结束当前会话的流式输出） */
+    fun openTabFromChat(tab: Tab) {
+        val st = _state.value
+        if (st.route !is Route.Chat) {
+            _state.update { it.copy(route = Route.Tabs(tab)) }
+            return
+        }
+        val job = streamJob
+        if (job != null && !job.isCompleted && st.streamingSessionId == st.session?.id) {
+            stopGeneration()
+            viewModelScope.launch {
+                runCatching { job.join() }
+                _state.update { it.copy(route = Route.Tabs(tab), session = null) }
+                refreshSessions()
+            }
+        } else {
+            _state.update { it.copy(route = Route.Tabs(tab), session = null) }
+            refreshSessions()
+        }
+    }
+
+    suspend fun loadSessionPrompt(id: String): String = withContext(Dispatchers.IO) {
+        runCatching { repo.loadSession(id)?.systemPrompt ?: "" }.getOrDefault("")
+    }
+
+    /** 从会话页直接打开某个提供商的编辑页（会正确结束当前会话的流式输出） */
+    fun openProviderEditFromChat(providerId: String) {
+        val st = _state.value
+        if (st.route !is Route.Chat) {
+            _state.update { it.copy(route = Route.ProviderEdit(providerId)) }
+            return
+        }
+        val job = streamJob
+        if (job != null && !job.isCompleted && st.streamingSessionId == st.session?.id) {
+            stopGeneration()
+            viewModelScope.launch {
+                runCatching { job.join() }
+                _state.update { it.copy(route = Route.ProviderEdit(providerId), session = null) }
+                refreshSessions()
+            }
+        } else {
+            _state.update { it.copy(route = Route.ProviderEdit(providerId), session = null) }
+            refreshSessions()
+        }
+    }
+
+    // ---------------- 会话 ----------------
+
+    fun newSession() {
+        val session = ChatSession()
+        _state.update { it.copy(route = Route.Chat(session.id), session = session) }
+        persistSession(session)
+        refreshSessions()
+    }
+
+    fun openSession(id: String) {
+        viewModelScope.launch {
+            val s = withContext(Dispatchers.IO) { runCatching { repo.loadSession(id) }.getOrNull() }
+            if (s == null) {
+                toast("会话不存在或已损坏")
+                refreshSessions()
+                return@launch
+            }
+            _state.update { it.copy(route = Route.Chat(id), session = s) }
+        }
+    }
+
+    fun deleteSession(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { repo.deleteSession(id) } }
+            _state.update { st ->
+                if (st.session?.id == id) st.copy(session = null, route = Route.Tabs(Tab.CHATS)) else st
+            }
+            refreshSessions()
+            toast("会话已删除")
+        }
+    }
+
+    fun renameSession(id: String, title: String) {
+        val t = title.trim().ifBlank { "新对话" }
+        viewModelScope.launch {
+            val cur = _state.value.session
+            if (cur != null && cur.id == id) {
+                val updated = cur.copy(title = t, updatedAt = System.currentTimeMillis())
+                _state.update { it.copy(session = updated) }
+                persistSessionNow(updated)
+            } else {
+                withContext(Dispatchers.IO) {
+                    val s = repo.loadSession(id) ?: return@withContext
+                    saveMutex.withLock { runCatching { repo.saveSession(s.copy(title = t, updatedAt = System.currentTimeMillis())) } }
+                }
+            }
+            refreshSessions()
+        }
+    }
+
+    /** 保存系统提示词：sessionId 为空时只更新全局 */
+    fun savePrompts(sessionId: String?, sessionPrompt: String, globalPrompt: String) {
+        _state.update { it.copy(settings = it.settings.copy(globalSystemPrompt = globalPrompt)) }
+        persistConfig()
+        if (sessionId != null) {
+            viewModelScope.launch {
+                val cur = _state.value.session
+                if (cur != null && cur.id == sessionId) {
+                    val updated = cur.copy(systemPrompt = sessionPrompt, updatedAt = System.currentTimeMillis())
+                    _state.update { it.copy(session = updated) }
+                    persistSessionNow(updated)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val s = repo.loadSession(sessionId) ?: return@withContext
+                        saveMutex.withLock {
+                            runCatching { repo.saveSession(s.copy(systemPrompt = sessionPrompt, updatedAt = System.currentTimeMillis())) }
+                        }
+                    }
+                }
+                refreshSessions()
+            }
+        }
+        toast("系统提示词已保存")
+    }
+
+    fun clearMessages() {
+        val s = _state.value.session ?: return
+        if (_state.value.streamingSessionId == s.id) stopGeneration()
+        val updated = s.copy(messages = emptyList(), updatedAt = System.currentTimeMillis())
+        _state.update { it.copy(session = updated) }
+        persistSession(updated)
+        refreshSessions()
+    }
+
+    // ---------------- 模型选择 ----------------
+
+    fun selectModel(providerId: String, modelId: String) {
+        updateSettings { it.copy(currentProviderId = providerId, currentModelId = modelId) }
+    }
+
+    // ---------------- 联网搜索管理 ----------------
+
+    fun saveSearchProvider(provider: SearchProviderConfig, apiKey: String?) {
+        if (apiKey != null) {
+            val k = apiKey.trim()
+            runCatching { secrets.put("search:${provider.id}", k) }
+            searchKeyCache[provider.id] = k
+        }
+        val list = _state.value.searchProviders.map { if (it.id == provider.id) provider else it }
+        _state.update { it.copy(searchProviders = list) }
+        persistConfig()
+    }
+
+    /** 切换当前搜索服务：只改变选择并提示，不校验 Key，也不改变「联网搜索」开关 */
+    fun selectSearchProvider(id: String) {
+        val sp = _state.value.searchProviders.firstOrNull { it.id == id } ?: return
+        updateSettings { it.copy(searchProviderId = id) }
+        toast("已切换搜索服务：${sp.name}")
+    }
+
+    suspend fun testSearch(provider: SearchProviderConfig, apiKey: String, query: String): Result<List<SearchResult>> =
+        SearchClient.search(provider, apiKey.trim(), query)
+
+    // ---------------- 提供商管理 ----------------
+
+    fun saveProvider(provider: ProviderConfig, apiKey: String?) {
+        if (apiKey != null) {
+            val k = apiKey.trim()
+            runCatching { secrets.put(provider.id, k) }
+            keyCache[provider.id] = k
+        }
+        val st = _state.value
+        val exists = st.providers.any { it.id == provider.id }
+        val providers = if (exists) {
+            st.providers.map { if (it.id == provider.id) provider else it }
+        } else {
+            st.providers + provider
+        }
+        var settings = st.settings
+        if (findModel(providers, settings.currentProviderId, settings.currentModelId) == null) {
+            val first = providers.firstOrNull { it.enabled && it.models.isNotEmpty() }
+                ?: providers.firstOrNull { it.models.isNotEmpty() }
+            settings = settings.copy(currentProviderId = first?.id, currentModelId = first?.models?.firstOrNull()?.id)
+        } else if (exists && !provider.enabled && settings.currentProviderId == provider.id) {
+            // 禁用了当前正在使用的提供商：切到其它可用的
+            val first = providers.firstOrNull { it.enabled && it.id != provider.id && it.models.isNotEmpty() }
+            if (first != null) {
+                settings = settings.copy(currentProviderId = first.id, currentModelId = first.models.firstOrNull()?.id)
+            }
+        }
+        _state.update { it.copy(providers = providers, settings = settings) }
+        persistConfig()
+    }
+
+    fun deleteProvider(providerId: String) {
+        runCatching { secrets.remove(providerId) }
+        keyCache.remove(providerId)
+        val providers = _state.value.providers.filterNot { it.id == providerId }
+        var settings = _state.value.settings
+        if (settings.currentProviderId == providerId) {
+            val first = providers.firstOrNull { it.enabled && it.models.isNotEmpty() }
+            settings = settings.copy(currentProviderId = first?.id, currentModelId = first?.models?.firstOrNull()?.id)
+        }
+        _state.update { it.copy(providers = providers, settings = settings) }
+        persistConfig()
+        _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS)) }
+        toast("已删除提供商")
+    }
+
+    /** 由模板创建提供商，返回新建（或已存在的内置）提供商 id */
+    fun addProviderFromTemplate(t: Presets.ProviderTemplate): String {
+        val st = _state.value
+        if (t.builtinId != null && st.providers.any { it.id == t.builtinId }) return t.builtinId
+        var id = t.key
+        if (st.providers.any { it.id == id }) id = t.key + "-" + newId().take(4)
+        var name = t.name
+        var n = 2
+        while (st.providers.any { it.name == name }) {
+            name = "${t.name} $n"
+            n++
+        }
+        val p = ProviderConfig(
+            id = id,
+            name = name,
+            protocol = t.protocol,
+            baseUrl = t.baseUrl,
+            models = t.models,
+            builtin = false,
+        )
+        _state.update { it.copy(providers = it.providers + p) }
+        persistConfig()
+        return id
+    }
+
+    fun resetBuiltinProviders() {
+        val st = _state.value
+        val defaults = Presets.defaultProviders()
+        val providers = st.providers.map { p ->
+            if (p.builtin) defaults.firstOrNull { it.id == p.id }?.copy(headers = p.headers) ?: p else p
+        } + defaults.filter { d -> st.providers.none { it.id == d.id } }
+        _state.update { it.copy(providers = providers) }
+        persistConfig()
+        toast("已恢复预置提供商（API Key 保留）")
+    }
+
+    fun updateModel(providerId: String, model: ModelConfig) {
+        val id = model.id.trim()
+        if (id.isBlank()) return
+        val normalized = model.copy(id = id)
+        val providers = _state.value.providers.map { p ->
+            if (p.id != providerId) p else {
+                val exists = p.models.any { it.id == normalized.id }
+                p.copy(models = if (exists) p.models.map { if (it.id == normalized.id) normalized else it } else p.models + normalized)
+            }
+        }
+        _state.update { it.copy(providers = providers) }
+        persistConfig()
+    }
+
+    fun deleteModel(providerId: String, modelId: String) {
+        val providers = _state.value.providers.map { p ->
+            if (p.id != providerId) p else p.copy(models = p.models.filterNot { it.id == modelId })
+        }
+        var settings = _state.value.settings
+        if (settings.currentProviderId == providerId && settings.currentModelId == modelId) {
+            val p = providers.firstOrNull { it.id == providerId }
+            settings = settings.copy(
+                currentModelId = p?.models?.firstOrNull()?.id,
+                currentProviderId = if (p?.models?.firstOrNull() != null) providerId else null,
+            )
+        }
+        _state.update { it.copy(providers = providers, settings = settings) }
+        persistConfig()
+    }
+
+    fun updateModelParams(providerId: String, modelId: String, params: String) {
+        val providers = _state.value.providers.map { p ->
+            if (p.id != providerId) p else p.copy(models = p.models.map { if (it.id == modelId) it.copy(params = params) else it })
+        }
+        _state.update { it.copy(providers = providers) }
+        persistConfig()
+        toast("参数已保存")
+    }
+
+    suspend fun fetchRemoteModels(
+        protocol: ApiProtocol,
+        baseUrl: String,
+        apiKey: String,
+        headers: Map<String, String> = emptyMap(),
+    ): Result<List<String>> {
+        val p = ProviderConfig(id = "temp", name = "temp", protocol = protocol, baseUrl = baseUrl, headers = headers)
+        return ApiClient.fetchModels(p, apiKey.trim())
+    }
+
+    // ---------------- 附件 ----------------
+
+    suspend fun importAttachment(kind: AttachmentType, uri: Uri): Result<Attachment> {
+        val ctx = getApplication<Application>()
+        return withContext(Dispatchers.IO) {
+            when (kind) {
+                AttachmentType.IMAGE -> Media.importImage(ctx, uri, repo.attachmentsDir)
+                AttachmentType.PDF -> Media.importPdf(ctx, uri, repo.attachmentsDir)
+                AttachmentType.AUDIO -> Media.importAudio(ctx, uri, repo.attachmentsDir)
+                AttachmentType.VIDEO -> Media.importVideo(ctx, uri, repo.attachmentsDir)
+                AttachmentType.TEXT -> Media.importText(ctx, uri, repo.attachmentsDir)
+            }
+        }
+    }
+
+    suspend fun importRecording(file: File, durationMs: Long): Result<Attachment> =
+        withContext(Dispatchers.IO) { Media.importRecording(file, repo.attachmentsDir, durationMs) }
+
+    // ---------------- 发送 / 生成 ----------------
+
+    fun send(text: String, attachments: List<Attachment>): Boolean {
+        val st = _state.value
+        val session = st.session ?: return false
+        if (st.streamingSessionId == session.id) {
+            toast("正在生成中，请稍候")
+            return false
+        }
+        val textTrim = text.trim()
+        if (textTrim.isEmpty() && attachments.isEmpty()) return false
+        val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+        if (pair == null) {
+            toast("请先选择模型")
+            return false
+        }
+        val (provider, model) = pair
+        val key = apiKey(provider.id)
+        if (key.isBlank()) {
+            toast("请先为「${provider.name}」设置 API Key")
+            return false
+        }
+        val bad = attachments.firstOrNull { !model.supports(it.type, provider.protocol) }
+        if (bad != null) {
+            toast("当前模型不支持发送${attachmentLabel(bad)}，可切换模型或在模型设置中开启该能力")
+            return false
+        }
+        val useSearch = st.settings.searchMode == SearchMode.FORCE && textTrim.isNotEmpty()
+        if (useSearch) {
+            val sp = currentSearchProvider()
+            if (sp == null) {
+                toast("请先在 设置 → 联网搜索 中配置搜索服务")
+                return false
+            }
+            if (searchKey(sp).isBlank()) {
+                toast("「${sp.name}」尚未设置 API Key，请先在 设置 → 联网搜索 中配置")
+                return false
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val userMsg = ChatMessage(
+            role = Role.USER,
+            content = textTrim,
+            attachments = attachments,
+            createdAt = now,
+            modelId = model.id,
+            providerName = provider.name,
+            webSearchRequested = useSearch,
+        )
+        val title = if (session.title == "新对话" || session.title.isBlank()) {
+            (textTrim.ifBlank { attachments.firstOrNull()?.let { attachmentLabel(it) } ?: "新对话" })
+                .replace('\n', ' ').take(28)
+        } else {
+            session.title
+        }
+        val updated = session.copy(title = title, messages = session.messages + userMsg, updatedAt = now)
+        _state.update { it.copy(session = updated) }
+        startGeneration(updated, provider, model, key, useSearch)
+        return true
+    }
+
+    /**
+     * 长按用户消息：以修改后的内容创建分支会话并重新生成。
+     * 新会话复制该消息之前的全部历史与系统提示词，原会话保持不变。
+     */
+    fun editAndBranch(sessionId: String, messageId: String, newText: String): Boolean {
+        val st = _state.value
+        val session = st.session?.takeIf { it.id == sessionId } ?: return false
+        if (st.streamingSessionId == session.id) {
+            toast("正在生成中，请稍候")
+            return false
+        }
+        val index = session.messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return false
+        val orig = session.messages[index]
+        if (orig.role != Role.USER) return false
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty() && orig.attachments.isEmpty()) return false
+        val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+        if (pair == null) {
+            toast("请先选择模型")
+            return false
+        }
+        val (provider, model) = pair
+        val key = apiKey(provider.id)
+        if (key.isBlank()) {
+            toast("请先为「${provider.name}」设置 API Key")
+            return false
+        }
+        val bad = orig.attachments.firstOrNull { !model.supports(it.type, provider.protocol) }
+        if (bad != null) {
+            toast("当前模型不支持发送${attachmentLabel(bad)}，请切换模型后再试")
+            return false
+        }
+        var useSearch = st.settings.searchMode == SearchMode.FORCE && trimmed.isNotEmpty()
+        if (useSearch) {
+            val sp = currentSearchProvider()
+            if (sp == null || searchKey(sp).isBlank()) {
+                useSearch = false
+                toast("联网搜索服务未配置 Key，分支将不使用强制搜索")
+            }
+        }
+        val now = System.currentTimeMillis()
+        val editedUser = orig.copy(content = trimmed, createdAt = now, webSearchRequested = useSearch)
+        val titleBody = trimmed.ifBlank { attachmentLabel(orig.attachments.first()) }
+            .replace('\n', ' ')
+            .take(22)
+        val branch = ChatSession(
+            title = "分支 · $titleBody",
+            systemPrompt = session.systemPrompt,
+            createdAt = now,
+            updatedAt = now,
+            messages = session.messages.take(index) + editedUser,
+        )
+        _state.update { it.copy(route = Route.Chat(branch.id), session = branch) }
+        persistSession(branch)
+        startGeneration(branch, provider, model, key, useSearch)
+        refreshSessions()
+        return true
+    }
+
+    fun regenerate() {
+        val st = _state.value
+        val session = st.session ?: return
+        if (st.streamingSessionId == session.id) return
+        val msgs = session.messages
+        if (msgs.isEmpty()) return
+        val lastUserIdx = msgs.indexOfLast { it.role == Role.USER }
+        if (lastUserIdx < 0) {
+            toast("没有可重新生成的用户消息")
+            return
+        }
+        val remaining = msgs.take(lastUserIdx + 1)
+        val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+        if (pair == null) {
+            toast("请先选择模型")
+            return
+        }
+        val (provider, model) = pair
+        val key = apiKey(provider.id)
+        if (key.isBlank()) {
+            toast("请先为「${provider.name}」设置 API Key")
+            return
+        }
+        val bad = remaining.flatMap { it.attachments }.firstOrNull { !model.supports(it.type, provider.protocol) }
+        if (bad != null) {
+            toast("当前模型不支持对话历史中的${attachmentLabel(bad)}，请切换模型")
+            return
+        }
+        val lastUser = remaining.last()
+        val useSearch = st.settings.searchMode == SearchMode.FORCE && lastUser.content.isNotBlank()
+        if (useSearch) {
+            val sp = currentSearchProvider()
+            if (sp == null || searchKey(sp).isBlank()) {
+                toast("联网搜索服务尚未设置 API Key，请先在 设置 → 联网搜索 中配置")
+                return
+            }
+        }
+        val base = session.copy(messages = remaining, updatedAt = System.currentTimeMillis())
+        _state.update { it.copy(session = base) }
+        startGeneration(base, provider, model, key, useSearch)
+    }
+
+    private fun startGeneration(
+        sessionBefore: ChatSession,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        key: String,
+        forceSearch: Boolean = false,
+    ) {
+        val settings = _state.value.settings
+        val sp = currentSearchProvider()
+        val searchAvailable = settings.searchMode != SearchMode.OFF && sp != null && searchKey(sp).isNotBlank()
+        val tools = Tooling.specs(settings, model, searchAvailable)
+        val toolGuidance = Tooling.guidance(tools)
+        val basePrompt = sessionBefore.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
+        var systemPrompt = basePrompt
+        if (toolGuidance.isNotBlank()) {
+            systemPrompt = if (systemPrompt.isBlank()) toolGuidance else systemPrompt + "\n\n" + toolGuidance
+        }
+        val lastUserText = sessionBefore.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim()
+        val forcedSearch = forceSearch && lastUserText.isNotEmpty() && sp != null && searchKey(sp).isNotBlank()
+        val searchQuery = lastUserText.replace(Regex("\\s+"), " ").take(380)
+
+        stopRequested = false
+        lastAutoSaveAt = 0L
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            var lastAssistantId: String? = null
+            try {
+                var round = 0
+                var firstRound = true
+                while (true) {
+                    round++
+                    val latestSession = _state.value.session?.takeIf { it.id == sessionBefore.id } ?: sessionBefore
+                    val assistant = ChatMessage(
+                        role = Role.ASSISTANT,
+                        content = "",
+                        modelId = model.id,
+                        providerName = provider.name,
+                        search = if (firstRound && forcedSearch && sp != null) {
+                            WebSearchData(providerId = sp.id, providerName = sp.name, query = searchQuery)
+                        } else null,
+                    )
+                    lastAssistantId = assistant.id
+                    val withAssistant = latestSession.copy(
+                        messages = latestSession.messages + assistant,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    _state.update { s ->
+                        if (s.session?.id == sessionBefore.id) {
+                            s.copy(
+                                session = withAssistant,
+                                streamingSessionId = sessionBefore.id,
+                                streamingMessageId = assistant.id,
+                                phase = if (assistant.search != null) StreamPhase.SEARCHING else StreamPhase.WAITING,
+                            )
+                        } else s
+                    }
+                    persistSession(withAssistant)
+
+                    var roundSystemPrompt = systemPrompt
+                    if (firstRound && assistant.search != null && sp != null) {
+                        val startedAt = System.currentTimeMillis()
+                        val res = SearchClient.search(
+                            provider = sp,
+                            apiKey = searchKey(sp),
+                            query = searchQuery,
+                            oriQuestion = lastUserText.take(1000),
+                        ) { call -> activeCall = call }
+                        activeCall = null
+                        val elapsed = System.currentTimeMillis() - startedAt
+                        if (stopRequested) return@launch
+                        res.onSuccess { list ->
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                m.copy(search = m.search?.copy(results = list, durationMs = elapsed))
+                            }
+                            val ctx = SearchClient.buildContext(searchQuery, list, sp.name)
+                            if (ctx.isNotBlank()) {
+                                roundSystemPrompt = buildString {
+                                    if (systemPrompt.isNotBlank()) append(systemPrompt).append("\n\n")
+                                    append(ctx)
+                                }
+                            }
+                        }.onFailure { e ->
+                            if (e is CancellationException) throw e
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                m.copy(search = m.search?.copy(error = e.message ?: "搜索失败", durationMs = elapsed))
+                            }
+                        }
+                        maybeAutoSave()
+                        _state.update { s ->
+                            if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.WAITING) else s
+                        }
+                    }
+                    if (stopRequested) return@launch
+
+                    val historyForRequest = withAssistant.messages.dropLast(1)
+                    var calls: List<ToolCall> = emptyList()
+                    var failed = false
+                    ApiClient.streamChat(
+                        ChatRequest(
+                            provider = provider,
+                            model = model,
+                            apiKey = key,
+                            systemPrompt = roundSystemPrompt,
+                            history = historyForRequest,
+                            tools = tools,
+                        ),
+                    ) { call -> activeCall = call }.collect { ev ->
+                        when (ev) {
+                            is StreamEvent.Text -> {
+                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = m.content + ev.delta) }
+                                if (_state.value.phase != StreamPhase.ANSWERING) {
+                                    _state.update { s -> if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.ANSWERING) else s }
+                                }
+                                maybeAutoSave()
+                            }
+                            is StreamEvent.Reasoning -> {
+                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(reasoning = m.reasoning + ev.delta) }
+                                _state.update { s ->
+                                    if (s.streamingSessionId == sessionBefore.id && s.phase == StreamPhase.WAITING) s.copy(phase = StreamPhase.THINKING) else s
+                                }
+                                maybeAutoSave()
+                            }
+                            is StreamEvent.UsageUpdate -> {
+                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(usage = ev.usage) }
+                            }
+                            is StreamEvent.ToolCalls -> {
+                                calls = ev.calls
+                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(toolCalls = ev.calls) }
+                                maybeAutoSave()
+                            }
+                            is StreamEvent.Done -> Unit
+                            is StreamEvent.Failure -> {
+                                failed = true
+                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ev.message) }
+                            }
+                        }
+                    }
+                    activeCall = null
+
+                    if (stopRequested || failed || calls.isEmpty()) break
+                    if (round >= MAX_TOOL_ROUNDS) {
+                        updateAssistant(sessionBefore.id, assistant.id) { m ->
+                            m.copy(error = "已达到最大工具调用轮次（$MAX_TOOL_ROUNDS），停止继续调用")
+                        }
+                        break
+                    }
+
+                    // 执行本轮工具调用
+                    for (c in calls) {
+                        if (stopRequested) break
+                        val callId = c.id.ifBlank { newId() }
+                        val pendingArgs = runCatching { parseArgs(c.arguments) }.getOrDefault(JsonObject(emptyMap()))
+                        val pending = ToolRun(
+                            id = callId,
+                            name = c.name,
+                            arguments = c.arguments,
+                            status = "running",
+                            search = if (c.name == Tooling.WEBSEARCH) {
+                                WebSearchData(
+                                    providerId = sp?.id.orEmpty(),
+                                    providerName = sp?.name.orEmpty(),
+                                    query = pendingArgs.str("query"),
+                                )
+                            } else null,
+                        )
+                        updateAssistant(sessionBefore.id, assistant.id) { m ->
+                            m.copy(toolRuns = m.toolRuns.filterNot { it.id == callId } + pending)
+                        }
+                        maybeAutoSave()
+                        val run = executeTool(c, callId, model, settings)
+                        updateAssistant(sessionBefore.id, assistant.id) { m ->
+                            m.copy(toolRuns = m.toolRuns.map { if (it.id == run.id) run else it })
+                        }
+                        maybeAutoSave()
+                        val live = _state.value.session
+                        if (live != null && live.id == sessionBefore.id) persistSessionNow(live)
+                    }
+                    if (stopRequested) break
+                    firstRound = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastAssistantId?.let { id ->
+                    updateAssistant(sessionBefore.id, id) { m ->
+                        m.copy(error = "生成失败：${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    finishGeneration(sessionBefore.id, lastAssistantId.orEmpty())
+                }
+            }
+        }
+    }
+
+    // ---------------- 工具执行 ----------------
+
+    private fun errorRun(callId: String, call: ToolCall, message: String): ToolRun = ToolRun(
+        id = callId,
+        name = call.name,
+        arguments = call.arguments,
+        status = "error",
+        error = message,
+        resultText = "工具执行失败：$message",
+    )
+
+    private fun currentUserText(): String =
+        _state.value.session?.messages?.lastOrNull { it.role == Role.USER }?.content.orEmpty()
+
+    private fun findAsset(assetId: String): ToolAsset? {
+        if (assetId.isBlank()) return null
+        val msgs = _state.value.session?.messages ?: return null
+        for (m in msgs.asReversed()) {
+            for (r in m.toolRuns.asReversed()) {
+                val a = r.asset
+                if (a != null && a.id == assetId) return a
+            }
+        }
+        return null
+    }
+
+    private fun parseChartSpec(args: JsonObject): Result<ChartSpec> = runCatching {
+        val labels = args.arr("labels")?.map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }
+            ?: throw IllegalArgumentException("labels 不能为空")
+        val seriesArr = args.arr("series") ?: throw IllegalArgumentException("series 不能为空")
+        val series = seriesArr.mapIndexed { idx, el ->
+            val o = el as? JsonObject ?: throw IllegalArgumentException("series[$idx] 必须是对象")
+            val name = o.str("name").ifBlank { "系列${idx + 1}" }
+            val values = o.arr("values")?.map { v ->
+                (v as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?: throw IllegalArgumentException("series[$idx].values 包含非数字")
+            } ?: throw IllegalArgumentException("series[$idx].values 不能为空")
+            ChartSeries(name, values)
+        }
+        ChartSpec(
+            type = args.str("chart_type"),
+            title = args.str("title"),
+            labels = labels,
+            series = series,
+            xLabel = args.str("x_label"),
+            yLabel = args.str("y_label"),
+            stacked = args.bool("stacked"),
+        )
+    }
+
+    private fun parseFlowSpec(args: JsonObject): Result<FlowSpec> = runCatching {
+        val nodesArr = args.arr("nodes") ?: throw IllegalArgumentException("nodes 不能为空")
+        val nodes = nodesArr.mapIndexed { idx, el ->
+            val o = el as? JsonObject ?: throw IllegalArgumentException("nodes[$idx] 必须是对象")
+            val id = o.str("id").ifBlank { throw IllegalArgumentException("nodes[$idx].id 不能为空") }
+            FlowNode(id = id, label = o.str("label").ifBlank { id }, shape = o.str("shape").ifBlank { "box" })
+        }
+        val edgesArr = args.arr("edges") ?: throw IllegalArgumentException("edges 不能为空")
+        val edges = edgesArr.mapIndexed { idx, el ->
+            val o = el as? JsonObject ?: throw IllegalArgumentException("edges[$idx] 必须是对象")
+            val from = o.str("from").ifBlank { throw IllegalArgumentException("edges[$idx].from 不能为空") }
+            val to = o.str("to").ifBlank { throw IllegalArgumentException("edges[$idx].to 不能为空") }
+            FlowEdge(from = from, to = to, label = o.str("label"))
+        }
+        FlowSpec(
+            title = args.str("title"),
+            direction = args.str("direction").ifBlank { "TD" },
+            nodes = nodes,
+            edges = edges,
+        )
+    }
+
+    private suspend fun executeTool(
+        call: ToolCall,
+        callId: String,
+        model: ModelConfig,
+        settings: AppSettings,
+    ): ToolRun {
+        val args = parseArgs(call.arguments)
+        return try {
+            when (call.name) {
+                Tooling.WEBSEARCH -> {
+                    val query = args.str("query").ifBlank { currentUserText().take(200) }
+                    val sp = currentSearchProvider()
+                    if (sp == null) return errorRun(callId, call, "未配置搜索服务，请在 设置 → 联网搜索 中配置")
+                    if (query.isBlank()) return errorRun(callId, call, "query 不能为空")
+                    val started = System.currentTimeMillis()
+                    val res = SearchClient.search(
+                        provider = sp,
+                        apiKey = searchKey(sp),
+                        query = query,
+                        oriQuestion = currentUserText().take(1000),
+                    ) { c -> activeCall = c }
+                    activeCall = null
+                    val elapsed = System.currentTimeMillis() - started
+                    res.fold(
+                        onSuccess = { list ->
+                            val data = WebSearchData(
+                                providerId = sp.id,
+                                providerName = sp.name,
+                                query = query,
+                                results = list,
+                                durationMs = elapsed,
+                            )
+                            val ctx = SearchClient.buildContext(query, list, sp.name)
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "done",
+                                search = data,
+                                resultText = ctx.ifBlank { "没有搜索到相关结果。" },
+                            )
+                        },
+                        onFailure = { e ->
+                            if (e is CancellationException) throw e
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "error",
+                                error = e.message ?: "搜索失败",
+                                resultText = "搜索失败：${e.message ?: "未知错误"}",
+                                search = WebSearchData(
+                                    providerId = sp.id,
+                                    providerName = sp.name,
+                                    query = query,
+                                    error = e.message ?: "搜索失败",
+                                    durationMs = elapsed,
+                                ),
+                            )
+                        },
+                    )
+                }
+
+                Tooling.DRAW_SVG -> {
+                    val raw = args.str("svg")
+                    if (raw.isBlank()) return errorRun(callId, call, "svg 参数不能为空")
+                    val svg = SvgRenderer.sanitize(raw)
+                    val parsed = SvgRenderer.parse(svg)
+                    if (parsed.isFailure) return errorRun(callId, call, parsed.exceptionOrNull()?.message ?: "SVG 解析失败")
+                    val rendered = SvgRenderer.render(svg, 1000)
+                    if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "SVG 渲染失败")
+                    val title = args.str("title").ifBlank { "SVG 图" }
+                    val asset = ToolAsset(
+                        kind = "svg",
+                        title = title,
+                        svg = svg,
+                        summary = args.str("description"),
+                    )
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        asset = asset,
+                        resultText = "已生成并展示图片（asset_id=${asset.id}，标题：$title）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')；否则可继续回答用户。",
+                    )
+                }
+
+                Tooling.DRAW_CHART -> {
+                    val spec = parseChartSpec(args).getOrElse { return errorRun(callId, call, it.message ?: "图表参数有误") }
+                    val svg = Diagrams.buildChartSvg(spec).getOrElse { return errorRun(callId, call, it.message ?: "图表生成失败") }
+                    val rendered = SvgRenderer.render(svg, 1000)
+                    if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "图表渲染失败")
+                    val asset = ToolAsset(
+                        kind = "chart",
+                        title = spec.title.ifBlank { "数据图表" },
+                        svg = svg,
+                        summary = "${spec.type} · ${spec.labels.size} 个分类 · ${spec.series.size} 组数据",
+                    )
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        asset = asset,
+                        resultText = "已生成并展示图表（asset_id=${asset.id}，类型：${spec.type}）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')。",
+                    )
+                }
+
+                Tooling.DRAW_FLOW -> {
+                    val spec = parseFlowSpec(args).getOrElse { return errorRun(callId, call, it.message ?: "流程图参数有误") }
+                    val svg = Diagrams.buildFlowSvg(spec).getOrElse { return errorRun(callId, call, it.message ?: "流程图生成失败") }
+                    val rendered = SvgRenderer.render(svg, 1200)
+                    if (rendered.isFailure) return errorRun(callId, call, rendered.exceptionOrNull()?.message ?: "流程图渲染失败")
+                    val asset = ToolAsset(
+                        kind = "flow",
+                        title = spec.title.ifBlank { "流程图" },
+                        svg = svg,
+                        summary = "${spec.nodes.size} 个节点 · ${spec.edges.size} 条连线",
+                    )
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        asset = asset,
+                        resultText = "已生成并展示流程图（asset_id=${asset.id}）。如需检查渲染效果，请调用 view-assets(asset_id='${asset.id}')。",
+                    )
+                }
+
+                Tooling.VIEW_ASSETS -> {
+                    if (!model.vision) return errorRun(callId, call, "当前模型不支持视觉输入，无法查看图片")
+                    val assetId = args.str("asset_id")
+                    val asset = findAsset(assetId)
+                        ?: return errorRun(callId, call, "找不到 asset_id='$assetId' 的图片，请使用绘图工具返回的 asset_id")
+                    SvgRenderer.renderPngBase64(asset.svg, 1000).fold(
+                        onSuccess = { (b64, w, h) ->
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "done",
+                                asset = asset,
+                                viewingAssetId = asset.id,
+                                imagePng = b64,
+                                resultText = "已渲染图片「${asset.title}」（asset_id=${asset.id}，${w}x${h}px），渲染结果已作为图片附在本工具结果后。请查看图片并判断是否需要调整（如需重画，可再次调用对应绘图工具）。",
+                            )
+                        },
+                        onFailure = { e -> errorRun(callId, call, "渲染失败：${e.message ?: "未知错误"}") },
+                    )
+                }
+
+                else -> errorRun(callId, call, "未知工具：${call.name}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorRun(callId, call, e.message ?: "工具执行失败")
+        }
+    }
+
+    fun stopGeneration() {
+        stopRequested = true
+        runCatching { activeCall?.cancel() }
+        streamJob?.cancel()
+    }
+
+    private fun updateAssistant(sessionId: String, messageId: String, transform: (ChatMessage) -> ChatMessage) {
+        _state.update { st ->
+            val s = st.session
+            if (s != null && s.id == sessionId) {
+                st.copy(
+                    session = s.copy(
+                        messages = s.messages.map { if (it.id == messageId) transform(it) else it },
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            } else {
+                st
+            }
+        }
+    }
+
+    private fun finalizeMessage(m: ChatMessage): ChatMessage {
+        if (m.id.isEmpty()) return m
+        var x = m
+        if (stopRequested) x = x.copy(stopped = true)
+        val s = x.search
+        if (s != null && s.results.isEmpty() && s.error == null && x.stopped) {
+            x = x.copy(search = s.copy(error = "已停止搜索"))
+        }
+        if (x.content.isBlank() && x.reasoning.isBlank() && x.toolCalls.isEmpty() && x.toolRuns.isEmpty() && x.error == null && !x.stopped) {
+            x = x.copy(error = "模型没有返回内容")
+        }
+        return x
+    }
+
+    private suspend fun finishGeneration(sessionId: String, messageId: String) {
+        activeCall = null
+        val live = _state.value.session?.takeIf { it.id == sessionId }
+        if (live != null) {
+            val msgs = live.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
+            val updated = live.copy(messages = msgs, updatedAt = System.currentTimeMillis())
+            _state.update { s ->
+                if (s.session?.id == sessionId) {
+                    s.copy(
+                        session = updated,
+                        streamingSessionId = null,
+                        streamingMessageId = null,
+                        phase = StreamPhase.IDLE,
+                    )
+                } else {
+                    s
+                }
+            }
+            persistSessionNow(updated)
+        } else {
+            withContext(Dispatchers.IO) {
+                saveMutex.withLock {
+                    val disk = repo.loadSession(sessionId)
+                    if (disk != null) {
+                        val msgs = disk.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
+                        runCatching { repo.saveSession(disk.copy(messages = msgs, updatedAt = System.currentTimeMillis())) }
+                    }
+                }
+            }
+            _state.update { s ->
+                if (s.streamingSessionId == sessionId) {
+                    s.copy(streamingSessionId = null, streamingMessageId = null, phase = StreamPhase.IDLE)
+                } else {
+                    s
+                }
+            }
+        }
+        refreshSessions()
+    }
+
+    // ---------------- 导出 / 导入 ----------------
+
+    suspend fun exportJson(sessionId: String?): String = withContext(Dispatchers.IO) {
+        val sessions = if (sessionId == null) {
+            repo.listSessions()
+        } else {
+            val live = _state.value.session?.takeIf { it.id == sessionId }
+            listOfNotNull(live ?: runCatching { repo.loadSession(sessionId) }.getOrNull())
+        }
+        repo.exportSessions(sessions)
+    }
+
+    suspend fun importJson(text: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val imported = repo.importSessions(text)
+            refreshSessions()
+            imported.size
+        }
+    }
+
+    fun clearAllSessions() {
+        if (streamJob?.isActive == true) stopGeneration()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { repo.deleteAllSessions() } }
+            _state.update { it.copy(sessions = emptyList(), session = null, route = Route.Tabs(Tab.CHATS)) }
+            toast("已清除所有会话")
+        }
+    }
+}
