@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "com.aict.sample.toolbox",
+  "name": "文字工具箱",
+  "version": "1.0.0",
+  "author": "AICT",
+  "description": "示例 JS 插件：统计文字、转换文本，演示声明式配置、beforeRequest/afterTool 工作流钩子与 HTML 面板。",
+  "runtime": "js",
+  "entry": "main.js",
+  "permissions": ["tools", "hooks", "ui", "storage"],
+  "networkDomains": [],
+  "settings": [
+    { "key": "prefix", "label": "提示词前缀", "type": "text", "default": "[工具箱]", "placeholder": "追加到系统提示词开头的内容", "description": "beforeRequest 钩子会把这段文字追加到系统提示词末尾" },
+    { "key": "upper", "label": "默认转大写", "type": "switch", "default": "true", "description": "text_transform 未指定 op 时是否默认转大写" },
+    { "key": "mode", "label": "统计模式", "type": "select", "options": ["简洁", "详细"], "default": "简洁" }
+  ],
+  "panels": [
+    { "id": "stats", "title": "工具箱统计", "entry": "ui/index.html" }
+  ]
+}

@@ -208,6 +208,8 @@ class WebSearchSmokeTest {
             rule.waitForIdle()
 
             waitText("这是带搜索的回答。", timeout = 15_000)
+            waitText("工作过程", timeout = 10_000)
+            clickFirst("工作过程")
             waitText("联网搜索 · 2 个来源", timeout = 10_000)
 
             // 5. 校验搜索请求与模型请求

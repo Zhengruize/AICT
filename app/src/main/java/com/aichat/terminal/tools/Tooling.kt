@@ -42,6 +42,7 @@ object Tooling {
         settings: AppSettings,
         model: ModelConfig,
         searchAvailable: Boolean,
+        extraTools: List<ToolSpec> = emptyList(),
     ): List<ToolSpec> {
         val list = ArrayList<ToolSpec>()
         val jsOnly = settings.toolCallMode == ToolCallMode.JS_ONLY
@@ -57,6 +58,8 @@ object Tooling {
             if (settings.toolViewAssets && hasVisualTool && model.vision) {
                 list.add(viewAssetsSpec())
             }
+            // 插件注册的工具（仅在非“仅 JS”模式下直接下发给模型；在“仅 JS”模式只能经 run_js 内的 aict.call 调用）
+            if (extraTools.isNotEmpty()) list.addAll(extraTools)
         }
         if (settings.toolRunJs) list.add(runJsSpec())
         // 一般调用模式下，只要启用了任意工具，就附带完整的草稿 → 答复工作流
@@ -79,6 +82,7 @@ object Tooling {
         settings: AppSettings,
         model: ModelConfig,
         searchAvailable: Boolean,
+        extraNames: Set<String> = emptySet(),
     ): Set<String> {
         val names = LinkedHashSet<String>()
         if (settings.toolCallMode == ToolCallMode.DIRECT_ONLY) return names
@@ -86,6 +90,8 @@ object Tooling {
         if (settings.toolDrawChart) names.add(DRAW_CHART)
         if (settings.toolDrawFlow) names.add(DRAW_FLOW)
         if (specs(settings, model, searchAvailable).isNotEmpty()) names.addAll(WORKFLOW_TOOLS)
+        // 插件工具在允许 JS 调用的模式下也可经 aict.call 调用
+        names.addAll(extraNames)
         return names
     }
 
@@ -135,7 +141,11 @@ object Tooling {
         }
         if (sdkActive) {
             val docs = SDK_METHOD_DOCS.filterKeys { it in sdkTools }.values.joinToString("、")
+            val extra = sdkTools.filterNot { it in SDK_METHOD_DOCS.keys }
             sb.append("- run_js 内提供全局 SDK 对象 aict，参数与直接调用对应工具相同，返回值就是该工具的结果文本（失败时抛出 Error）：$docs。适合「用 JS 先算出数据/坐标，再直接生成 SVG / 图表 / 流程图」而不手抄参数，也可在同一次 run_js 里完成草稿 → 插图 → 发布；素材编号与直接调用共用同一套规则（如 svg_003_01、chart_003_02）。示例：const pts = xs.map(x => (x * 40 + 200) + ',' + (200 - x * x * 8)).join(' '); print(aict.drawSvg({ title: 'y = x²', svg: `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><polyline points=\"\${pts}\" fill=\"none\" stroke=\"#e53935\"/></svg>` }));。注意：websearch 与 view-assets 不能在 run_js 内调用。\n")
+            if (extra.isNotEmpty()) {
+                sb.append("- 插件提供的扩展工具可在 run_js 内通过 aict.call(\"工具名\", {参数对象}) 调用（等价于 aict.callTool），可用工具：${extra.joinToString("、")}；返回值同样是结果文本。\n")
+            }
         }
         if (REPLY in names) {
             sb.append("\n【答复工作流（必须严格遵守）】\n")

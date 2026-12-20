@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.1.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -47,7 +47,8 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **思考过程**：流式时展开，结束后自动折叠，可点击切换
 - Token 统计：每次完整问答（包含全部工具循环）只在末尾显示一次合计 `↑ 输入 · ↓ 输出 · 思考 · 缓存命中 · 共 N tokens`；会话与设置页累计统计
 - **整轮合并展示**：同一用户消息后的所有工具循环合并为一条助手消息，只显示一个头像；整轮结束后统一显示一次 token 合计、复制、重新生成与模型名
-- **按执行顺序展示**：搜索卡片 → 思考过程 → 过程文字 → 工具卡片（按调用顺序）→ 最终答复正文
+- **工作过程整体折叠**：搜索、思考、过程文字与全部工具卡片收进一个「工作过程」总卡片——执行中自动展开，提交答复（`reply` / 停止 / 出错）后自动折叠，并在标题显示总用时与步数；展开后内部各卡片仍各自默认折叠
+- **按执行顺序展示**：工作过程内部按 搜索卡片 → 思考过程 → 过程文字 → 工具卡片（按调用顺序）排列 → 最终答复正文始终显示在总卡片下方
 - 多会话管理、重命名、清空、删除；全局 + 会话级系统提示词
 - **AI 生成会话标题**：全局设置「对话」中可开关「要求 AI 生成会话标题」，开启后首次提问结束自动生成简短标题；重命名会话对话框内也可手动点击「AI 生成」
 - 导出 / 导入 JSON（含思考过程、Token、附件、搜索来源、工具调用记录与生成的图表资产）
@@ -95,10 +96,25 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **最大工具调用轮次**：全局设置「工具调用」中可调整（1–100，默认 20），达到上限后停止当前轮的工具循环并提示调整位置；输入栏「工具」下拉框底部也会显示当前上限
 - **素材编号**：`前缀_轮数_本轮第几个`，如 `svg_001_01`、`chart_002_01`、`flow_004_03`；轮数在整个会话内累计（每条助手消息对应一次模型调用），本轮序号从 `01` 起按成功生成的素材递增
 - **草稿工作流**：系统提示要求「先做素材 → `draft` 打草稿 → `add_assets` 插入素材 → 需要时 `read_draft` / `edit_draft` → `reply` 发布」；`reply` 之前的普通输出只作为折叠的「过程文字」，未调用 `reply` 结束本轮会直接报错
-- **默认折叠**：所有工具卡片（绘图、查看图片、草稿、读/改草稿、加入素材、给出答复）与过程文字卡片默认折叠，点击展开；展开绘图卡片时才渲染图片
+- **默认折叠**：工作过程总卡片在完成后默认折叠（执行中自动展开，定稿自动收起，显示用时与步数）；所有工具卡片（绘图、查看图片、草稿、读/改草稿、加入素材、给出答复）与过程文字卡片默认折叠，点击展开；展开绘图卡片时才渲染图片
 - 最终答复中的素材按插入位置渲染为图片块（点击可全屏），素材编号显示在图片下方
 - 工具执行记录随消息持久化：来源卡片、图表 / 流程图 / SVG 预览卡片、view-assets 缩略图、草稿工作流记录；导出 / 导入会一并保留
 - `view-assets` 图像回传：Chat / Responses 在工具结果后追加一条图片 user 消息；Anthropic 直接放入 `tool_result` 的 content 数组
+
+### 插件系统（V3.1）
+- **设置 → 插件管理**：从文件选择 `.zip` 插件包导入；安装前弹出确认对话框，列出插件声明的权限、网络白名单、配置项、面板与运行方式（DEX 有单独高风险红色提示）；支持启用/停用、插件详情、配置表单、日志、HTML 面板与卸载
+- **插件包格式**：`plugin.json`（schemaVersion / id / name / version / author / description / runtime / entry / permissions / networkDomains / settings / panels）+ JS 入口（`main.js`）或 `classes.dex` + 可选 HTML 面板与本地资源；支持单层顶层文件夹自动剥离
+  - 安全限制：zip ≤ 25 MB、解压 ≤ 40 MB、单文件 ≤ 16 MB、≤ 400 条目；拒绝 `..` / 绝对路径 / 盘符逃逸；校验 id、入口文件、面板文件、DEX 类名
+- **JS 插件（推荐，Rhino 沙箱）**：通过全局 `Aict` 注册——
+  - **工具**：`Aict.registerTool({id, title, description, parameters, run(args, ctx)})`，暴露给模型的工具名为 `plugin_<插件id>_<工具id>`；插件工具在非「仅 JS」模式直接下发，在所有允许 JS 的模式下可在 `run_js` 内用 `aict.call(工具名, 参数)` 调用；工具结果同样经过 `afterTool` 钩子再回传模型
+  - **提供商预设**：`Aict.registerProvider({id, name, protocol, baseUrl, headers?, models})`，自动出现在「提供商」页（id 为 `plugin_<插件id>_<预设id>`，`pluginId` 标明来源），可正常配置 API Key、编辑模型
+  - **工作流钩子**：`beforeRequest`（每次提问前返回字符串或 `{systemPromptAppend}` 追加系统提示词）与 `afterTool`（工具结果回传前返回字符串或 `{result}` 改写；`reply` 除外）
+  - **声明式配置**：`settings` 支持 `text / textarea / password / switch / number / select`，应用原生渲染表单；插件通过 `ctx.config` 获取（switch→布尔、number→数字）
+  - **宿主能力**：`ctx.http` 同步 HTTP（仅限 `networkDomains` 精确域名或 `*.domain` 白名单；返回 `{ok,status,body,headers}` / `{ok:false,error}`）、`ctx.storage` 插件私有键值存储、`ctx.log`、`ctx.notify`
+  - **HTML 面板**：面板 HTML 在应用内 WebView 打开，通过 `window.AictPanel`（getConfig / storage / call / log / notify）与插件交互；WebView 禁止直接联网与外跳，网络必须经 `AictPanel.call → 插件处理器 → ctx.http` 白名单
+- **DEX 插件（实验，高风险）**：`DexClassLoader` 加载 `classes.dex`，入口类实现 `:plugin-sdk` 模块的 `AictDexPlugin`（`onRegister(DexPluginHost)` + `onInvoke(type, id, payloadJson)` + `onUnload`），可注册工具 / 提供商 / 钩子并使用配置、存储、HTTP 白名单与日志；在应用进程内运行，无沙箱隔离与超时保护（仅有调用超时），只应安装可信来源
+- **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **内置示例插件**（插件页一键安装，源码见 `docs/sample-plugins/src/`）：文字工具箱（2 个工具 + 2 个钩子 + 配置 + HTML 面板）、提供商预设示例、DEX 示例（`shout` 工具 + `beforeRequest` 钩子，构建产物 `classes.dex`）
 
 ### 界面
 - **Material You**：动态取色（Android 12+）、亮 / 暗 / 跟随系统；行高针对中文阅读放宽
@@ -145,9 +161,12 @@ AIChatTerminal/
 │   ├── tools/Diagrams.kt        图表与流程图 SVG 生成器
 │   ├── tools/JsRunner.kt        run_js 的 Rhino 沙箱执行器 + aict SDK 桥
 │   ├── tools/Tooling.kt         工具定义（JSON Schema）、系统提示与参数解析
+│   ├── tools/plugin/            插件清单/运行时（JS Rhino 沙箱、DEX DexClassLoader）、PluginManager、存储与安装校验
 │   ├── util/Media.kt            图片压缩、文件导入、WAV 录音、缩略图
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
-├── app/src/test/                54 个测试
+├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
+├── docs/PLUGINS.md              插件开发文档；docs/sample-plugins/ 示例源码与 zip
+├── app/src/test/                67 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -167,7 +186,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（54 个）
+### 测试（67 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -181,9 +200,13 @@ AIChatTerminal/
 | `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话（`draft → reply`）→ 思考过程折叠 → 长按编辑并创建分支 |
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 设置中配置搜索端点 → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |
 | `ToolLoopSmokeTest`（Robolectric + Compose UI） | 1 | 端到端四轮工作流：`draw-chart` 生成 `chart_001_01` → `draft` 打草稿 → `add_assets` 按上下文插入素材 → `reply` 发布答复并结束循环；校验请求历史中的工具结果与素材编号 |
-| `CollapsibleCardsTest`（Robolectric + Compose UI） | 2 | 素材卡片 / 工作流卡片 / 过程文字默认折叠、点击展开；多轮助手消息合并展示（单一总结、合计 token、执行顺序 思考 → 过程文字 → 工具 → 答复） |
+| `CollapsibleCardsTest`（Robolectric + Compose UI） | 3 | 工作过程总卡片整体折叠、点击展开后内部卡片默认折叠与手动展开；多轮助手消息合并展示（单一总结、合计 token、执行顺序 思考 → 过程文字 → 工具 → 答复）；执行中自动展开、结束后自动折叠并显示用时 |
 | `RunJsSdkSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：`run_js` 内用 JS 计算坐标并调用 `aict.drawSvg` / `aict.drawChart`（同轮素材编号 `svg_001_01`、`chart_001_02`）→ `draft` → `add_assets` 引用 SDK 素材 → `reply`；校验请求历史中的 run_js 结果与 SDK 汇总、界面卡片与素材图 |
 | `JsOnlyModeSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：聊天页「调用：两者」下拉切换为「仅 JS 调用」→ 请求中 `tools` 只有 `run_js` → 一次 `run_js` 内通过 `aict.drawSvg → aict.draft → aict.addAssets → aict.reply` 完成工作流并发布，不再请求模型；校验提示词与最终素材图 |
+| `PluginManagerTest`（Robolectric） | 7 | 插件 zip 安装/升级保留配置、工具执行（对象返回/config 类型/storage）、beforeRequest 与 afterTool 钩子、提供商预设（含 params 对象归一化）、面板文件与处理器、网络白名单拒绝、JS 报错、启停/卸载清理、zip-slip 与非法清单拒绝、嵌套顶层目录剥离 |
+| `PluginToolingTest` | 3 | 插件工具在「两者 / 仅 JS / 仅一般」三种调用方式下的直接下发与 SDK 集合、`aict.call` 提示词 |
+| `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 一键安装内置示例文字工具箱 zip → 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
+| `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装示例插件 → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
 
 ---
 
@@ -202,6 +225,8 @@ AIChatTerminal/
 - 「分支」是独立的新会话，不会改动原会话。
 - 回复文本选择使用 Compose `SelectionContainer`，工具栏文案跟随系统语言。
 - 会话列表 token 统计只统计接口返回 usage 的回复。
+- 插件提供商预设只支持应用内置的三种协议（OpenAI Chat / Responses / Anthropic）；自定义协议适配不在 V3.1 范围内。JS 插件每次调用都会在全新 Rhino 沙箱中重新执行入口脚本，不保留跨调用 JS 内存，状态请用 `ctx.storage` 或外部服务。DEX 插件实验性支持，不支持 `.so` 原生库与 Android 资源系统，且无沙箱隔离，只应安装可信包。
+- 插件权限确认与网络域名白名单是约束与提示，不是对抗恶意 JS/DEX 的强沙箱；不要安装来源不明的插件。
 
 ---
 

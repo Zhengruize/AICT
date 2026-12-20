@@ -41,6 +41,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aichat.terminal.ui.screens.AboutScreen
 import com.aichat.terminal.ui.screens.ChatScreen
 import com.aichat.terminal.ui.screens.ChatsScreen
+import com.aichat.terminal.ui.screens.PluginDetailScreen
+import com.aichat.terminal.ui.screens.PluginDocsScreen
+import com.aichat.terminal.ui.screens.PluginPanelScreen
+import com.aichat.terminal.ui.screens.PluginsScreen
 import com.aichat.terminal.ui.screens.ProviderEditScreen
 import com.aichat.terminal.ui.screens.ProvidersScreen
 import com.aichat.terminal.ui.screens.SearchProviderEditScreen
@@ -112,6 +116,10 @@ fun AppRoot(vm: AppViewModel, state: AppUiState) {
         is Route.SearchProviders -> SearchProvidersScreen(vm, state, snackbarHostState)
         is Route.SearchProviderEdit -> SearchProviderEditScreen(vm, state, route.searchId, snackbarHostState)
         is Route.About -> AboutScreen(vm, state, snackbarHostState)
+        is Route.Plugins -> PluginsScreen(vm, state, snackbarHostState)
+        is Route.PluginDetail -> PluginDetailScreen(vm, state, route.pluginId, snackbarHostState)
+        is Route.PluginPanel -> PluginPanelScreen(vm, state, route.pluginId, route.panelId, snackbarHostState)
+        is Route.PluginDocs -> PluginDocsScreen(vm, snackbarHostState)
     }
 }
 

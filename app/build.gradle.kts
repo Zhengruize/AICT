@@ -20,8 +20,8 @@ android {
         applicationId = "com.aichat.terminal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "3.0.0"
+        versionCode = 13
+        versionName = "3.1.0"
     }
 
     // 发布签名所需的密钥与密码不进入仓库：把 keystore 放到 keystore/aichat-terminal.jks，
@@ -126,6 +126,7 @@ dependencies {
     implementation("com.caverock:androidsvg-aar:1.4")
     // run_js 工具：Rhino JavaScript 引擎（解释模式，无 JVM 字节码生成，兼容 Android）
     implementation("org.mozilla:rhino:1.7.15.1")
+    implementation(project(":plugin-sdk"))
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

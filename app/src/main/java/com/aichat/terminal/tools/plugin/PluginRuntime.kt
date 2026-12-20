@@ -1,0 +1,345 @@
+package com.aichat.terminal.tools.plugin
+
+import com.aichat.terminal.plugin.sdk.AictDexPlugin
+import com.aichat.terminal.plugin.sdk.DexPluginHost
+import dalvik.system.DexClassLoader
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+
+internal data class DiscoveredTool(
+    val id: String,
+    val title: String,
+    val description: String,
+    val parametersJson: String,
+)
+
+internal data class RuntimeDiscovery(
+    val tools: List<DiscoveredTool> = emptyList(),
+    val providers: List<PluginProviderPreset> = emptyList(),
+    val hooks: List<String> = emptyList(),
+)
+
+/** 运行期与宿主交互的能力集合（网络白名单、配置、私有存储、日志/提示、注册收集）。 */
+internal interface RuntimeHost {
+    fun configJson(): String
+    fun http(requestJson: String): String
+    fun storageGet(key: String): String?
+    fun storageSet(key: String, value: String)
+    fun storageRemove(key: String)
+    fun log(message: String)
+    fun notify(message: String)
+}
+
+internal interface PluginRuntime {
+    val runtimeLabel: String
+    fun describe(): Result<RuntimeDiscovery>
+    fun invokeTool(toolId: String, argsJson: String): Result<String>
+    fun invokeHook(name: String, ctxJson: String): Result<String?>
+    fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?>
+    fun close()
+}
+
+private val runtimeJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    explicitNulls = false
+}
+
+/** 把注册阶段的 JSON 元数据解析为内部结构；JS 与 DEX 两种运行时共用。 */
+internal class DiscoveryCollector {
+    val tools = LinkedHashMap<String, DiscoveredTool>()
+    val providers = LinkedHashMap<String, PluginProviderPreset>()
+    val hooks = LinkedHashSet<String>()
+
+    fun registerTool(metaJson: String) {
+        val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
+        val id = obj.strOf("id").trim()
+        if (id.isEmpty()) return
+        val title = obj.strOf("title").ifBlank { id }
+        val description = obj.strOf("description")
+        val parameters = obj["parameters"]?.toString() ?: """{"type":"object","properties":{}}"""
+        tools[id] = DiscoveredTool(id, title, description, parameters)
+    }
+
+    fun registerProvider(providerJson: String) {
+        val preset = runCatching {
+            val obj = runtimeJson.parseToJsonElement(providerJson).jsonObject
+            // 作者把模型 params 写成对象/数组时，转为 JSON 字符串以匹配模型结构
+            val modelsEl = obj["models"]
+            val normalized = if (modelsEl is JsonArray) {
+                val fixed = modelsEl.map { item ->
+                    val mo = item as? JsonObject
+                    val p = mo?.get("params")
+                    if (mo != null && p != null && p !is kotlinx.serialization.json.JsonPrimitive) {
+                        JsonObject(mo + ("params" to kotlinx.serialization.json.JsonPrimitive(p.toString())))
+                    } else {
+                        item
+                    }
+                }
+                JsonObject(obj + ("models" to JsonArray(fixed)))
+            } else {
+                obj
+            }
+            runtimeJson.decodeFromJsonElement(PluginProviderPreset.serializer(), normalized)
+        }.getOrNull() ?: return
+        if (preset.id.isBlank()) return
+        val clean = preset.copy(
+            id = preset.id.trim(),
+            name = preset.name.ifBlank { preset.id.trim() },
+            protocol = preset.protocol.trim().lowercase().ifBlank { "openai-chat" },
+            models = preset.models.filter { it.id.isNotBlank() },
+        )
+        providers[clean.id] = clean
+    }
+
+    fun registerHook(name: String) {
+        val n = name.trim()
+        if (n.isNotEmpty()) hooks.add(n)
+    }
+}
+
+private fun JsonObject.strOf(key: String): String = this[key]?.let { el ->
+    (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+}.orEmpty()
+
+/** JS 插件运行时：每次调用重新在 Rhino 沙箱中执行入口脚本并分发到注册的处理函数。 */
+internal class PluginJsRuntimeInstance(
+    private val entryFile: File,
+    private val host: RuntimeHost,
+) : PluginRuntime {
+    override val runtimeLabel = "JS"
+
+    private fun readScript(): Result<String> {
+        if (!entryFile.isFile) return Result.failure(IllegalStateException("找不到 JS 入口文件：${entryFile.name}"))
+        return runCatching { entryFile.readText(Charsets.UTF_8) }
+    }
+
+    private fun bridgeFor(mode: String, collector: DiscoveryCollector?, ops: RuntimeHost): PluginHostBridge {
+        return PluginHostBridge { method, argsJson ->
+            when (method) {
+                "registerTool" -> {
+                    if (mode == "describe") collector?.registerTool(argsJson)
+                    "ok"
+                }
+                "registerProvider" -> {
+                    if (mode == "describe") collector?.registerProvider(argsJson)
+                    "ok"
+                }
+                "registerHook" -> {
+                    if (mode == "describe") {
+                        val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
+                        collector?.registerHook(name)
+                    }
+                    "ok"
+                }
+                "getConfig" -> ops.configJson()
+                "http" -> ops.http(argsJson)
+                "storageGet" -> {
+                    val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
+                    val v = ops.storageGet(key)
+                    if (v == null) "null" else JsonPrimitive(v).toString()
+                }
+                "storageSet" -> {
+                    val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
+                    val key = obj?.strOf("key").orEmpty()
+                    val value = obj?.strOf("value").orEmpty()
+                    if (key.isNotEmpty()) ops.storageSet(key, value)
+                    "ok"
+                }
+                "storageRemove" -> {
+                    val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
+                    if (key.isNotEmpty()) ops.storageRemove(key)
+                    "ok"
+                }
+                "log" -> {
+                    val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
+                    ops.log(msg)
+                    "ok"
+                }
+                "notify" -> {
+                    val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
+                    ops.notify(msg)
+                    "ok"
+                }
+                else -> """{"ok":false,"error":"未知宿主方法：$method"}"""
+            }
+        }
+    }
+
+    private fun parseEnvelope(raw: String): Result<String> {
+        val obj = runCatching { runtimeJson.parseToJsonElement(raw).jsonObject }.getOrElse {
+            return Result.failure(IllegalStateException("插件返回了无法解析的结果：${raw.take(200)}"))
+        }
+        val ok = (obj["ok"] as? JsonPrimitive)?.booleanOrNull ?: false
+        if (!ok) {
+            return Result.failure(IllegalStateException(obj.strOf("error").ifBlank { "插件执行失败" }))
+        }
+        return Result.success(obj.strOf("result"))
+    }
+
+    override fun describe(): Result<RuntimeDiscovery> {
+        val script = readScript().getOrElse { return Result.failure(it) }
+        val collector = DiscoveryCollector()
+        return PluginJsRuntime.run(
+            script = script,
+            mode = "describe",
+            payloadJson = "{}",
+            bridge = bridgeFor("describe", collector, host),
+            timeoutMs = 8_000L,
+        ).map {
+            RuntimeDiscovery(
+                tools = collector.tools.values.toList(),
+                providers = collector.providers.values.toList(),
+                hooks = collector.hooks.toList(),
+            )
+        }
+    }
+
+    private fun invoke(mode: String, payloadJson: String, timeoutMs: Long = 25_000L): Result<String> {
+        val script = readScript().getOrElse { return Result.failure(it) }
+        return PluginJsRuntime.run(
+            script = script,
+            mode = mode,
+            payloadJson = payloadJson,
+            bridge = bridgeFor(mode, null, host),
+            timeoutMs = timeoutMs,
+        ).fold(
+            onSuccess = { raw -> parseEnvelope(raw) },
+            onFailure = { Result.failure(it) },
+        )
+    }
+
+    override fun invokeTool(toolId: String, argsJson: String): Result<String> {
+        val argsEl = runCatching { runtimeJson.parseToJsonElement(argsJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("id", toolId)
+            put("args", argsEl)
+        }.toString()
+        return invoke("tool", payload)
+    }
+
+    override fun invokeHook(name: String, ctxJson: String): Result<String?> {
+        val ctxEl = runCatching { runtimeJson.parseToJsonElement(ctxJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("name", name)
+            put("ctx", ctxEl)
+        }.toString()
+        return invoke("hook", payload, timeoutMs = 15_000L).map { raw ->
+            if (raw == "null" || raw.isBlank()) null else raw
+        }
+    }
+
+    override fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?> {
+        val dataEl = runCatching { runtimeJson.parseToJsonElement(dataJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("panelId", panelId)
+            put("action", action)
+            put("data", dataEl)
+        }.toString()
+        return invoke("panel", payload).map { raw ->
+            if (raw == "null" || raw.isBlank()) null else raw
+        }
+    }
+
+    override fun close() = Unit
+}
+
+/** DEX 插件运行时：DexClassLoader 加载 classes.dex，通过 AictDexPlugin 接口调用插件。 */
+internal class PluginDexRuntimeInstance(
+    private val dir: File,
+    private val manifest: PluginManifest,
+    private val host: RuntimeHost,
+) : PluginRuntime {
+    override val runtimeLabel = "DEX"
+
+    private val lock = Any()
+    private var loader: DexClassLoader? = null
+    private var instance: AictDexPlugin? = null
+    private var collector: DiscoveryCollector? = null
+
+    private class HostAdapter(
+        private val collector: DiscoveryCollector,
+        private val host: RuntimeHost,
+    ) : DexPluginHost {
+        override fun registerTool(metaJson: String) = collector.registerTool(metaJson)
+        override fun registerProvider(metaJson: String) = collector.registerProvider(metaJson)
+        override fun registerHook(name: String) = collector.registerHook(name)
+        override fun getConfig(): String = host.configJson()
+        override fun getStorage(key: String): String? = host.storageGet(key)
+        override fun setStorage(key: String, value: String) = host.storageSet(key, value)
+        override fun removeStorage(key: String) = host.storageRemove(key)
+        override fun http(requestJson: String): String = host.http(requestJson)
+        override fun log(message: String) = host.log(message)
+        override fun notify(message: String) = host.notify(message)
+    }
+
+    private fun ensureRegisteredLocked(): Pair<AictDexPlugin, DiscoveryCollector> {
+        if (instance == null) {
+            val dex = File(dir, "classes.dex")
+            if (!dex.isFile) throw IllegalStateException("DEX 插件缺少 classes.dex")
+            if (manifest.entry.isBlank()) throw IllegalStateException("plugin.json 缺少 entry 类名")
+            val optDir = File(dir, ".odex").apply { mkdirs() }
+            val cl = DexClassLoader(dir.absolutePath, optDir.absolutePath, null, AictDexPlugin::class.java.classLoader)
+            val obj = cl.loadClass(manifest.entry).getDeclaredConstructor().newInstance()
+            val plugin = obj as? AictDexPlugin
+                ?: throw IllegalStateException("入口类 ${manifest.entry} 未实现 AictDexPlugin 接口")
+            loader = cl
+            instance = plugin
+        }
+        val plugin = instance!!
+        val col = collector ?: DiscoveryCollector().also { c ->
+            plugin.onRegister(HostAdapter(c, host))
+            collector = c
+        }
+        return plugin to col
+    }
+
+    override fun describe(): Result<RuntimeDiscovery> = synchronized(lock) {
+        runCatching {
+            val (_, col) = ensureRegisteredLocked()
+            RuntimeDiscovery(
+                tools = col.tools.values.toList(),
+                providers = col.providers.values.toList(),
+                hooks = col.hooks.toList(),
+            )
+        }
+    }
+
+    override fun invokeTool(toolId: String, argsJson: String): Result<String> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            plugin.onInvoke("tool", toolId, argsJson.ifBlank { "{}" }) ?: ""
+        }
+    }
+
+    override fun invokeHook(name: String, ctxJson: String): Result<String?> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            val raw = plugin.onInvoke("hook", name, ctxJson.ifBlank { "{}" })
+            if (raw.isNullOrBlank() || raw == "null") null else raw
+        }
+    }
+
+    override fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            val raw = plugin.onInvoke("panel", "$panelId/$action", dataJson.ifBlank { "{}" })
+            if (raw.isNullOrBlank() || raw == "null") null else raw
+        }
+    }
+
+    override fun close() = synchronized(lock) {
+        runCatching { instance?.onUnload() }
+        instance = null
+        loader = null
+        collector = null
+    }
+}

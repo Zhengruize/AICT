@@ -144,6 +144,7 @@ class Repository(context: Context) {
                             search = m.search,
                             toolCalls = m.toolCalls,
                             toolRuns = m.toolRuns,
+                            turnDurationMs = m.turnDurationMs,
                         )
                     },
                 )
@@ -200,6 +201,7 @@ class Repository(context: Context) {
                 search = m.search,
                 toolCalls = m.toolCalls,
                 toolRuns = m.toolRuns,
+                turnDurationMs = m.turnDurationMs,
             )
         }
         val s = ChatSession(

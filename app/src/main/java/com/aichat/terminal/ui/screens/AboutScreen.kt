@@ -77,7 +77,7 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 Column {
                     Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "版本 3.0.0 · 包名 com.aichat.terminal",
+                        "版本 3.1.0 · 包名 com.aichat.terminal",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -105,6 +105,13 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 AboutLine("工具调用上限：每次提问最多 20 轮（可在「设置 → 工具调用」中调整为 1–100 轮）")
                 AboutLine("素材编号：前缀_轮数_本轮第几个（如 svg_001_01），同一会话内唯一")
                 AboutLine("启用的工具按会话设置，在对话输入栏的「工具」下拉框中复选")
+            }
+
+            AboutCard("插件系统") {
+                AboutLine("设置 → 插件管理：导入 .zip 插件包（plugin.json + JS 或 classes.dex + 可选 HTML 面板），安装前展示声明权限并要求确认")
+                AboutLine("JS 插件运行在 Rhino 沙箱：可注册工具、提供商预设、beforeRequest / afterTool 工作流钩子、声明式配置表单与 HTML 面板；网络请求仅限 networkDomains 白名单")
+                AboutLine("DEX 插件（实验/高风险）：DexClassLoader 加载 classes.dex，实现 AictDexPlugin 接口，在应用进程内运行原生代码、无沙箱隔离")
+                AboutLine("插件开发文档：设置 → 插件管理 → 开发文档；仓库 docs/PLUGINS.md 与 plugin-sdk 模块；内置文字工具箱 / 提供商 / DEX 示例插件可一键安装")
             }
 
             AboutCard("存储与隐私") {

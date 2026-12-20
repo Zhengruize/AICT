@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
@@ -380,11 +381,21 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 )
             }
 
+            SettingsCard("插件") {
+                SettingRow(
+                    icon = Icons.Default.Extension,
+                    title = "插件管理",
+                    subtitle = if (state.plugins.isEmpty()) "导入 .zip 插件，扩展工具、提供商预设、工作流钩子与界面"
+                    else "已安装 ${state.plugins.size} 个：${state.plugins.take(3).joinToString("、") { it.manifest.name }}${if (state.plugins.size > 3) " 等" else ""}",
+                    onClick = { vm.openPlugins() },
+                )
+            }
+
             SettingsCard("关于") {
                 SettingRow(
                     icon = Icons.Default.Info,
                     title = "AI Chat Terminal",
-                    subtitle = "版本 3.0.0 · 协议、工具、存储与隐私说明",
+                    subtitle = "版本 3.1.0 · 协议、工具、插件、存储与隐私说明",
                     onClick = { vm.openAbout() },
                 )
             }

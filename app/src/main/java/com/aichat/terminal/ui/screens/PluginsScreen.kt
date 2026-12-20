@@ -1,0 +1,793 @@
+package com.aichat.terminal.ui.screens
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.text.KeyboardOptions
+import com.aichat.terminal.AppUiState
+import com.aichat.terminal.AppViewModel
+import com.aichat.terminal.tools.plugin.PendingPluginInstall
+import com.aichat.terminal.tools.plugin.PluginInfo
+import com.aichat.terminal.tools.plugin.pluginPermissionLabel
+import com.aichat.terminal.ui.components.MarkdownText
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarHostState) {
+    BackHandler { vm.back() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.inspectPluginUri(uri)
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("插件", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PluginSectionCard("导入与开发") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { picker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入插件 (.zip)")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.openPluginDocs() },
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("开发文档")
+                    }
+                }
+                Text(
+                    "插件是一个 zip 包（plugin.json + JS 或 classes.dex + 可选 HTML 面板）。安装前会展示它声明的权限；JS 插件运行在受限沙箱中，DEX 插件在应用进程内运行、风险较高。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            PluginSectionCard("示例插件（一键安装）") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.installSamplePlugin("aict.sample.toolbox.zip") },
+                        modifier = Modifier.height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) { Text("文字工具箱") }
+                    OutlinedButton(
+                        onClick = { vm.installSamplePlugin("aict.sample.provider.zip") },
+                        modifier = Modifier.height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) { Text("自定义提供商示例") }
+                }
+                OutlinedButton(
+                    onClick = { vm.installSamplePlugin("aict.sample.dex.zip") },
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) { Text("DEX 示例（高风险，实验）") }
+                Text(
+                    "文字工具箱：注册 word_count / text_transform 插件工具、beforeRequest/afterTool 钩子、配置表单与 HTML 面板；提供商示例：注册一个 OpenAI 兼容的提供商预设；DEX 示例：原生 classes.dex 注册 shout 工具与 beforeRequest 钩子（需确认高风险提示）。安装后可在「提供商」、会话工具下拉框或插件详情中看到效果。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Text(
+                "已安装（${state.plugins.size}）",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+            )
+            if (state.plugins.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "尚未安装插件。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            } else {
+                state.plugins.forEach { info -> PluginSummaryCard(info, vm) }
+            }
+        }
+    }
+
+    state.pendingPluginInstall?.let { pending ->
+        PluginInstallConfirmDialog(pending, onCancel = { vm.cancelPluginInstall() }, onConfirm = { vm.confirmPluginInstall() })
+    }
+}
+
+@Composable
+private fun PluginSectionCard(title: String, content: @Composable () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 8.dp),
+        )
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = { content() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PluginSummaryCard(info: PluginInfo, vm: AppViewModel) {
+    val m = info.manifest
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth().clickable { vm.openPluginDetail(info.id) },
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Icon(
+                        Icons.Default.Extension,
+                        contentDescription = null,
+                        modifier = Modifier.padding(8.dp).size(18.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${m.name}  v${m.version}",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${info.id} · ${if (m.runtime == "dex") "DEX" else "JS"}${if (m.author.isNotBlank()) " · ${m.author}" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(
+                    checked = info.enabled,
+                    onCheckedChange = { vm.setPluginEnabled(info.id, it) },
+                )
+            }
+            if (m.description.isNotBlank()) {
+                Text(
+                    m.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val summary = buildList {
+                if (info.tools.isNotEmpty()) add("${info.tools.size} 个工具")
+                if (info.providers.isNotEmpty()) add("${info.providers.size} 个提供商预设")
+                if (info.hooks.isNotEmpty()) add("${info.hooks.size} 个工作流钩子")
+                if (m.panels.isNotEmpty()) add("${m.panels.size} 个面板")
+                if (m.settings.isNotEmpty()) add("${m.settings.size} 项配置")
+            }.joinToString(" · ")
+            if (summary.isNotEmpty()) {
+                Text(summary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            if (info.error != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "初始化失败：${info.error}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    "查看详情与配置 →",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { vm.openPluginDetail(info.id) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    val m = pending.manifest
+    val dex = m.runtime == "dex"
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("确认安装插件") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("${m.name} v${m.version}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "id：${m.id}${if (m.author.isNotBlank()) " · 作者：${m.author}" else ""} · 运行方式：${if (dex) "DEX（原生代码）" else "JS（沙箱）"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (m.description.isNotBlank()) {
+                    Text(m.description, style = MaterialTheme.typography.bodySmall)
+                }
+                if (m.permissions.isEmpty()) {
+                    Text("该插件未声明任何权限。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text("该插件声明以下权限：", style = MaterialTheme.typography.titleSmall)
+                    m.permissions.forEach { p ->
+                        Text("• ${pluginPermissionLabel(p)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (m.networkDomains.isNotEmpty()) {
+                    Text(
+                        "网络白名单：${m.networkDomains.joinToString("、")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (m.settings.isNotEmpty()) {
+                    Text("配置项：${m.settings.joinToString("、") { it.label }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (m.panels.isNotEmpty()) {
+                    Text("面板：${m.panels.joinToString("、") { it.title }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (dex) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "高风险：DEX 插件会在应用进程内运行原生 Dalvik 代码，可能读取或修改应用私有数据、绕过网络白名单并导致崩溃。仅安装你完全信任的 DEX 插件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        "JS 插件在无 Java 访问的 Rhino 沙箱内执行，网络请求仅限上面声明的白名单域名；插件仍可能读取你配置给它的信息和插件自己的存储。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(if (dex) "我信任并安装" else "同意并安装") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text("取消") }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, snackbarHostState: SnackbarHostState) {
+    BackHandler { vm.back() }
+    val info = state.plugins.firstOrNull { it.id == pluginId }
+    var showUninstall by remember { mutableStateOf(false) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        info?.manifest?.name ?: "插件详情",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        if (info == null) {
+            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text("插件不存在或已卸载", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+        val m = info.manifest
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${m.name}  v${m.version}", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${m.id} · ${if (m.runtime == "dex") "DEX 原生" else "JS 沙箱"}${if (m.author.isNotBlank()) " · ${m.author}" else ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = info.enabled, onCheckedChange = { vm.setPluginEnabled(pluginId, it) })
+                    }
+                    if (m.description.isNotBlank()) {
+                        Text(m.description, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (info.error != null) {
+                        Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp)) {
+                            Text(
+                                "初始化/加载失败：${info.error}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            PluginSectionCard("权限与网络") {
+                if (m.permissions.isEmpty()) {
+                    Text("未声明权限。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    m.permissions.forEach { p ->
+                        Text("• ${pluginPermissionLabel(p)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (m.networkDomains.isNotEmpty()) {
+                    Text(
+                        "网络白名单：${m.networkDomains.joinToString("、")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (m.settings.isNotEmpty()) {
+                PluginConfigCard(vm, info)
+            }
+
+            if (info.tools.isNotEmpty()) {
+                PluginSectionCard("注册的工具") {
+                    info.tools.forEach { t ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${t.title}（${t.exposedName}）", style = MaterialTheme.typography.titleSmall)
+                            if (t.description.isNotBlank()) {
+                                Text(t.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (info.providers.isNotEmpty()) {
+                PluginSectionCard("提供商预设") {
+                    info.providers.forEach { p ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${p.name}（${p.protocol.label} · ${p.id}）", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${p.baseUrl} · ${p.models.size} 个模型：${p.models.joinToString("、") { it.displayName }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (info.hooks.isNotEmpty()) {
+                PluginSectionCard("工作流钩子") {
+                    info.hooks.forEach { h ->
+                        Text("${h.name} — ${h.description}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            if (m.panels.isNotEmpty()) {
+                PluginSectionCard("界面面板") {
+                    m.panels.forEach { panel ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { vm.openPluginPanel(pluginId, panel.id) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(panel.title, style = MaterialTheme.typography.titleSmall)
+                                Text(panel.entry, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("打开", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            PluginSectionCard("插件日志（最近 ${info.logs.size} 条）") {
+                if (info.logs.isEmpty()) {
+                    Text("暂无日志。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    SelectionContainer {
+                        Text(
+                            text = info.logs.takeLast(25).joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = { showUninstall = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("卸载插件", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (showUninstall) {
+        AlertDialog(
+            onDismissRequest = { showUninstall = false },
+            title = { Text("卸载插件") },
+            text = {
+                Text("确定卸载「${info?.manifest?.name ?: pluginId}」？它的配置、私有存储与注册的工具/提供商/钩子都会一并移除。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUninstall = false
+                    vm.uninstallPlugin(pluginId)
+                }) { Text("卸载", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUninstall = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PluginConfigCard(vm: AppViewModel, info: PluginInfo) {
+    val m = info.manifest
+    var values by remember(info.id, m.version) {
+        mutableStateOf(m.settings.associate { it.key to (info.config[it.key] ?: it.default) })
+    }
+    PluginSectionCard("插件配置") {
+        m.settings.forEach { field ->
+            val current = values[field.key] ?: field.default
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                when (field.type) {
+                    "switch" -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(field.label, style = MaterialTheme.typography.titleSmall)
+                                if (field.description.isNotBlank()) {
+                                    Text(field.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Switch(
+                                checked = current.equals("true", ignoreCase = true),
+                                onCheckedChange = { checked -> values = values + (field.key to if (checked) "true" else "false") },
+                            )
+                        }
+                    }
+                    "select" -> {
+                        Text(field.label, style = MaterialTheme.typography.titleSmall)
+                        if (field.description.isNotBlank()) {
+                            Text(field.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            field.options.forEach { opt ->
+                                FilterChip(
+                                    selected = current == opt,
+                                    onClick = { values = values + (field.key to opt) },
+                                    label = { Text(opt) },
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = current,
+                            onValueChange = { v -> values = values + (field.key to v) },
+                            label = { Text(field.label) },
+                            placeholder = field.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it) } },
+                            supportingText = field.description.takeIf { it.isNotBlank() }?.let { { Text(it) } },
+                            singleLine = field.type != "textarea",
+                            visualTransformation = if (field.type == "password") PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                            keyboardOptions = if (field.type == "number") KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+        Button(
+            onClick = { vm.savePluginConfig(info.id, values) },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("保存配置") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PluginPanelScreen(
+    vm: AppViewModel,
+    state: AppUiState,
+    pluginId: String,
+    panelId: String,
+    snackbarHostState: SnackbarHostState,
+) {
+    BackHandler { vm.back() }
+    val context = LocalContext.current
+    val info = state.plugins.firstOrNull { it.id == pluginId }
+    val panel = info?.manifest?.panels?.firstOrNull { it.id == panelId }
+    val file = remember(pluginId, panelId, state.plugins) { vm.pluginPanelFile(pluginId, panelId) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        panel?.title ?: "插件面板",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        if (file == null) {
+            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                Text("找不到插件面板文件，或插件已被停用/卸载", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@Scaffold
+        }
+        val webView = remember(file.absolutePath) {
+            createPluginWebView(context, vm, pluginId, panelId, file.absolutePath)
+        }
+        DisposableEffect(webView) {
+            onDispose {
+                runCatching { webView.destroy() }
+            }
+        }
+        AndroidView(
+            factory = { webView },
+            modifier = Modifier.fillMaxSize().padding(padding),
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun createPluginWebView(
+    context: android.content.Context,
+    vm: AppViewModel,
+    pluginId: String,
+    panelId: String,
+    path: String,
+): WebView {
+    val webView = WebView(context)
+    webView.settings.javaScriptEnabled = true
+    webView.settings.domStorageEnabled = true
+    webView.settings.allowFileAccess = true
+    webView.settings.allowContentAccess = false
+    // 面板 HTML 不允许直接访问互联网：所有网络请求必须经 AictPanel.call -> 插件 JS 处理器 -> 宿主白名单
+    runCatching { webView.settings.blockNetworkLoads = true }
+    webView.addJavascriptInterface(PluginPanelBridge(vm, pluginId, panelId), "AictPanel")
+    webView.webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            return request?.url?.scheme != "file"
+        }
+    }
+    webView.loadUrl(Uri.fromFile(java.io.File(path)).toString())
+    return webView
+}
+
+/** 注入到插件 HTML 面板中的桥：配置/存储/调用插件面板处理器。 */
+private class PluginPanelBridge(
+    private val vm: AppViewModel,
+    private val pluginId: String,
+    private val panelId: String,
+) {
+    @JavascriptInterface
+    fun getConfig(): String = vm.pluginPanelConfigJson(pluginId)
+
+    @JavascriptInterface
+    fun storageGet(key: String?): String? = if (key == null) null else vm.pluginPanelStorageGet(pluginId, key)
+
+    @JavascriptInterface
+    fun storageSet(key: String?, value: String?) {
+        if (key != null) vm.pluginPanelStorageSet(pluginId, key, value ?: "")
+    }
+
+    @JavascriptInterface
+    fun storageRemove(key: String?) {
+        if (key != null) vm.pluginPanelStorageRemove(pluginId, key)
+    }
+
+    @JavascriptInterface
+    fun call(action: String?, dataJson: String?): String =
+        vm.pluginPanelInvoke(pluginId, panelId, action ?: "", dataJson ?: "{}")
+
+    @JavascriptInterface
+    fun log(message: String?) {
+        if (message != null) vm.pluginPanelLog(pluginId, message)
+    }
+
+    @JavascriptInterface
+    fun notify(message: String?) {
+        if (message != null) vm.pluginPanelNotify(message)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PluginDocsScreen(vm: AppViewModel, snackbarHostState: SnackbarHostState) {
+    BackHandler { vm.back() }
+    val context = LocalContext.current
+    val docs = remember {
+        runCatching { context.assets.open("plugin-docs.md").bufferedReader(Charsets.UTF_8).use { it.readText() } }
+            .getOrDefault("# 插件开发文档\n\n文档资源缺失，请查看仓库 docs/PLUGINS.md。")
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("插件开发文档", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+        ) {
+            SelectionContainer {
+                MarkdownText(docs)
+            }
+        }
+    }
+}

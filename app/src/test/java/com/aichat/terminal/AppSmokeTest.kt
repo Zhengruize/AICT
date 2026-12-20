@@ -250,6 +250,9 @@ class AppSmokeTest {
             // 等待流式回复渲染完成（文本 + token 统计 + 自动折叠的思考卡片）
             waitText("这是测试回复。", timeout = 15_000)
             waitText("共 20 tokens", timeout = 15_000)
+            // 工作过程在整轮结束后自动折叠；点击展开后可见里面的思考卡片
+            waitText("工作过程", timeout = 8_000)
+            clickFirst("工作过程")
             waitText("思考过程", timeout = 8_000)
             // 首次提问结束后自动由 AI 生成会话标题，应更新到会话标题栏
             waitText("测试会话标题", timeout = 10_000)
@@ -293,6 +296,7 @@ class ClearAppDataRule : ExternalResource() {
         val app = RuntimeEnvironment.getApplication()
         runCatching { File(app.filesDir, "data").deleteRecursively() }
         runCatching { File(app.filesDir, "attachments").deleteRecursively() }
+        runCatching { File(app.filesDir, "plugins").deleteRecursively() }
         runCatching { File(app.cacheDir, "camera").deleteRecursively() }
         runCatching {
             app.getSharedPreferences("secrets", Context.MODE_PRIVATE).edit().clear().commit()

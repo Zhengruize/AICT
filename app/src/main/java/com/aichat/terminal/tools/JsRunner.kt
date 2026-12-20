@@ -275,7 +275,9 @@ object JsRunner {
                 readDraft: function () { return call("read_draft", {}); },
                 editDraft: function (p) { return call("edit_draft", p); },
                 addAssets: function (p) { return call("add_assets", p); },
-                reply: function () { return call("reply", {}); }
+                reply: function () { return call("reply", {}); },
+                call: function (name, params) { return call(name, params); },
+                callTool: function (name, params) { return call(name, params); }
               };
               api.draw_svg = api.drawSvg;
               api.draw_chart = api.drawChart;

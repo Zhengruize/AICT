@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工具箱统计</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #faf8ff; color: #1b1b1f; }
+    .card { background: #fff; border-radius: 16px; padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.08); margin-bottom: 12px; }
+    h2 { margin: 0 0 8px; font-size: 17px; }
+    button { border: 0; border-radius: 10px; padding: 10px 14px; background: #6750a4; color: #fff; font-size: 14px; margin-right: 8px; }
+    pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; color: #49454f; margin: 0; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #141218; color: #e6e0e9; }
+      .card { background: #211f26; }
+      pre { color: #cac4d0; }
+    }
+  </style>
+</head>
+<body>
+  <h2>工具箱统计面板</h2>
+  <div class="card">
+    <div id="cfg">正在加载配置…</div>
+  </div>
+  <div class="card">
+    <pre id="last">正在加载最近统计…</pre>
+    <div style="margin-top: 10px">
+      <button onclick="refresh()">刷新</button>
+      <button onclick="clearLast()">清空记录</button>
+    </div>
+  </div>
+  <div class="card">
+    <pre id="tip">提示：在对话中让模型调用「字数统计」工具后，这里会显示最近统计的文本。面板本身不能直接联网；需要联网时请调用 AictPanel.call → 插件处理器 → ctx.http（受 networkDomains 白名单限制）。</pre>
+  </div>
+  <script>
+    function callBridge(action, data) {
+      try {
+        return JSON.parse(AictPanel.call(action, JSON.stringify(data || {})));
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    }
+    function refresh() {
+      var r = callBridge("get_last", {});
+      var lastEl = document.getElementById("last");
+      var cfgEl = document.getElementById("cfg");
+      if (!r.ok) {
+        lastEl.textContent = "调用失败：" + r.error;
+        return;
+      }
+      var data = {};
+      try { data = JSON.parse(r.result || "{}"); } catch (e) { data = {}; }
+      cfgEl.textContent = "提示词前缀：" + (data.prefix || "（无）") + " · 统计模式：" + (data.mode || "简洁");
+      lastEl.textContent = data.last ? ("最近统计的文本：\n" + data.last) : "还没有统计记录，先去对话里让模型调用「字数统计」工具。";
+    }
+    function clearLast() {
+      callBridge("clear", {});
+      refresh();
+    }
+    refresh();
+  </script>
+</body>
+</html>

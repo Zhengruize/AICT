@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "AIChatTerminal"
 include(":app")
+include(":plugin-sdk")

@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
@@ -93,7 +96,18 @@ class CollapsibleCardsTest {
         }
         rule.waitForIdle()
 
-        // 折叠状态：卡片标题可见，图片与展开后的内容不可见
+        // 整轮完成后：工作过程默认整体折叠，只显示总卡片，过程卡片与答复正文之外的过程内容不可见
+        assertEquals(true, exists("工作过程"))
+        assertEquals(true, exists("正式答复"))
+        assertEquals(false, exists("绘制 SVG · 测试图"))
+        assertEquals(false, exists("过程文字"))
+        assertEquals(false, exists("打草稿"))
+        assertEquals(false, exists("给出答复"))
+        assertEquals(0, rule.onAllNodesWithContentDescription("测试图").fetchSemanticsNodes().size)
+
+        // 展开整个工作过程后，内部各卡片默认仍是折叠的
+        rule.onNode(hasText("工作过程") and hasClickAction()).performClick()
+        rule.waitForIdle()
         assertEquals(true, exists("绘制 SVG · 测试图"))
         assertEquals(true, exists("svg_001_01"))
         assertEquals(true, exists("过程文字"))
@@ -167,6 +181,11 @@ class CollapsibleCardsTest {
         assertEquals(1, rule.onAllNodesWithText("test-model").fetchSemanticsNodes().size)
         assertEquals(true, exists("↑ 30 · ↓ 9 · 思考 2 · 缓存命中 3 · 共 39 tokens"))
 
+        // 完成后工作过程整体折叠，点击展开
+        assertEquals(false, exists("思考过程"))
+        rule.onNode(hasText("工作过程") and hasClickAction()).performClick()
+        rule.waitForIdle()
+
         // 每轮内部按执行顺序：思考 → 过程文字 → 工具卡片 → 最终答复
         val reasoningNodes = rule.onAllNodesWithText("思考过程", substring = true).fetchSemanticsNodes()
         assertEquals(2, reasoningNodes.size)
@@ -179,5 +198,57 @@ class CollapsibleCardsTest {
         assertTrue(draft.boundsInRoot.top < reasoningNodes[1].boundsInRoot.top)
         assertTrue(reasoningNodes[1].boundsInRoot.top < reply.boundsInRoot.top)
         assertTrue(reply.boundsInRoot.top < answer.boundsInRoot.top)
+    }
+
+    @Test
+    fun workflowExpandsWhileStreamingAndCollapsesWithDurationAfterFinish() {
+        val running = ChatMessage(
+            role = Role.ASSISTANT,
+            reasoning = "先想一想",
+            toolRuns = listOf(
+                ToolRun(id = "d1", name = "draft", arguments = """{"content":"草稿"}""", status = "done", resultText = "草稿已创建"),
+            ),
+            createdAt = 1_000_000L,
+            modelId = "test-model",
+        )
+        var streamingId by mutableStateOf<String?>(running.id)
+        var current by mutableStateOf(running)
+        rule.setContent {
+            AppTheme(themeMode = ThemeMode.DARK, dynamicColor = false) {
+                Surface {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        AssistantTurnItem(
+                            messages = listOf(current),
+                            streamingMessageId = streamingId,
+                            phase = StreamPhase.WAITING,
+                            isLastTurn = true,
+                            onRegenerate = {},
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        // 执行中：工作过程自动展开，内部卡片可见
+        assertEquals(true, exists("工作过程"))
+        assertEquals(true, exists("思考中…"))
+        assertEquals(true, exists("先想一想"))
+        assertEquals(true, exists("打草稿"))
+
+        // 提交答复后：自动折叠，并显示用时
+        val done = running.copy(
+            content = "最终答复",
+            toolRuns = running.toolRuns + ToolRun(id = "r1", name = "reply", arguments = "{}", status = "done", resultText = "已发布最终答复"),
+            turnDurationMs = 65_000L,
+        )
+        rule.runOnIdle {
+            streamingId = null
+            current = done
+        }
+        rule.waitForIdle()
+        assertEquals(true, exists("最终答复"))
+        assertEquals(true, exists("用时 1 分 5 秒"))
+        assertEquals(false, exists("思考过程"))
+        assertEquals(false, exists("打草稿"))
     }
 }

@@ -45,6 +45,10 @@ import com.aichat.terminal.tools.FlowNode
 import com.aichat.terminal.tools.FlowSpec
 import com.aichat.terminal.tools.SvgRenderer
 import com.aichat.terminal.tools.Tooling
+import com.aichat.terminal.tools.ToolSpec
+import com.aichat.terminal.tools.plugin.PendingPluginInstall
+import com.aichat.terminal.tools.plugin.PluginInfo
+import com.aichat.terminal.tools.plugin.PluginManager
 import com.aichat.terminal.tools.arr
 import com.aichat.terminal.tools.bool
 import com.aichat.terminal.tools.parseArgs
@@ -67,10 +71,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import java.io.File
@@ -82,6 +88,10 @@ sealed interface Route {
     data object SearchProviders : Route
     data class SearchProviderEdit(val searchId: String) : Route
     data object About : Route
+    data object Plugins : Route
+    data class PluginDetail(val pluginId: String) : Route
+    data class PluginPanel(val pluginId: String, val panelId: String) : Route
+    data object PluginDocs : Route
 }
 
 enum class Tab { CHATS, PROVIDERS, SETTINGS }
@@ -96,6 +106,8 @@ data class AppUiState(
     val sessions: List<SessionMeta> = emptyList(),
     val session: ChatSession? = null,
     val route: Route = Route.Tabs(Tab.CHATS),
+    val plugins: List<PluginInfo> = emptyList(),
+    val pendingPluginInstall: PendingPluginInstall? = null,
     val streamingSessionId: String? = null,
     val streamingMessageId: String? = null,
     val phase: StreamPhase = StreamPhase.IDLE,
@@ -106,6 +118,7 @@ private data class InitResult(
     val searchProviders: List<SearchProviderConfig>,
     val settings: AppSettings,
     val metas: List<SessionMeta>,
+    val plugins: List<PluginInfo>,
 )
 
 private fun findModel(
@@ -133,6 +146,7 @@ private class ToolRoundState(
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
     private val secrets = SecretStore(app)
+    private val pluginManager = PluginManager(app)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -153,12 +167,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lastAutoSaveAt = 0L
 
     init {
+        pluginManager.onToast = { msg -> _events.tryEmit(msg) }
         viewModelScope.launch {
             val init = withContext(Dispatchers.IO) {
+                runCatching { pluginManager.loadAll() }
                 val raw = repo.loadConfig()
                 val cfg = raw?.let { Presets.migrateConfig(it) }
                 val loadedProviders = cfg?.providers?.takeIf { it.isNotEmpty() } ?: Presets.defaultProviders()
                 val loadedSearch = cfg?.searchProviders?.takeIf { it.isNotEmpty() } ?: Presets.defaultSearchProviders()
+                val providers = mergePluginProviders(loadedProviders, pluginManager.pluginProviders())
                 var s = cfg?.settings ?: AppSettings(
                     currentProviderId = Presets.defaultProviderId(),
                     currentModelId = Presets.defaultModelId(),
@@ -167,9 +184,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (loadedSearch.none { it.id == s.searchProviderId }) {
                     s = s.copy(searchProviderId = loadedSearch.firstOrNull()?.id)
                 }
-                if (findModel(loadedProviders, s.currentProviderId, s.currentModelId) == null) {
-                    val first = loadedProviders.firstOrNull { it.enabled && it.models.isNotEmpty() }
-                        ?: loadedProviders.firstOrNull { it.models.isNotEmpty() }
+                if (findModel(providers, s.currentProviderId, s.currentModelId) == null) {
+                    val first = providers.firstOrNull { it.enabled && it.models.isNotEmpty() }
+                        ?: providers.firstOrNull { it.models.isNotEmpty() }
                     s = s.copy(
                         currentProviderId = first?.id,
                         currentModelId = first?.models?.firstOrNull()?.id,
@@ -177,14 +194,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val finalCfg = StoredConfig(
                     version = Presets.CONFIG_VERSION,
-                    providers = loadedProviders,
+                    providers = providers,
                     settings = s,
                     searchProviders = loadedSearch,
                 )
                 if (raw == null || finalCfg != raw) {
                     runCatching { repo.saveConfig(finalCfg) }
                 }
-                InitResult(loadedProviders, loadedSearch, s, repo.sessionMetas())
+                InitResult(providers, loadedSearch, s, repo.sessionMetas(), pluginManager.plugins.value)
             }
             _state.update {
                 it.copy(
@@ -193,9 +210,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     searchProviders = init.searchProviders,
                     settings = init.settings,
                     sessions = init.metas,
+                    plugins = init.plugins,
                 )
             }
         }
+        viewModelScope.launch {
+            pluginManager.plugins.collect { list ->
+                if (_state.value.ready) syncPluginState(list)
+            }
+        }
+    }
+
+    /** 合并用户提供商与已启用插件注册的提供商预设（插件提供商保留用户对“启用”开关的调整）。 */
+    private fun mergePluginProviders(current: List<ProviderConfig>, presets: List<ProviderConfig>): List<ProviderConfig> {
+        val user = current.filter { it.pluginId.isBlank() }
+        val oldById = current.filter { it.pluginId.isNotBlank() }.associateBy { it.id }
+        val plugin = presets.map { p -> oldById[p.id]?.let { p.copy(enabled = it.enabled) } ?: p }
+        return user + plugin
+    }
+
+    private fun syncPluginState(list: List<PluginInfo>) {
+        val st = _state.value
+        if (!st.ready) {
+            _state.update { it.copy(plugins = list) }
+            return
+        }
+        val providers = mergePluginProviders(st.providers, pluginManager.pluginProviders())
+        var settings = st.settings
+        if (findModel(providers, settings.currentProviderId, settings.currentModelId) == null) {
+            val first = providers.firstOrNull { it.enabled && it.models.isNotEmpty() }
+                ?: providers.firstOrNull { it.models.isNotEmpty() }
+            settings = settings.copy(
+                currentProviderId = first?.id.orEmpty(),
+                currentModelId = first?.models?.firstOrNull()?.id.orEmpty(),
+            )
+        }
+        val changed = providers != st.providers || settings != st.settings
+        _state.update { it.copy(plugins = list, providers = providers, settings = settings) }
+        if (changed) persistConfig()
     }
 
     // ---------------- 基础 ----------------
@@ -301,6 +353,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Route.SearchProviders -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.SearchProviders) }
             is Route.About -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
+            is Route.Plugins -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
+            is Route.PluginDetail -> _state.update { it.copy(route = Route.Plugins) }
+            is Route.PluginPanel -> _state.update { it.copy(route = Route.PluginDetail(r.pluginId)) }
+            is Route.PluginDocs -> _state.update { it.copy(route = Route.Plugins) }
             is Route.Tabs -> if (r.tab != Tab.CHATS) _state.update { it.copy(route = Route.Tabs(Tab.CHATS)) }
         }
     }
@@ -327,6 +383,192 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openAbout() {
         _state.update { it.copy(route = Route.About) }
     }
+
+    // ---------------- 插件管理 ----------------
+
+    fun openPlugins() {
+        _state.update { it.copy(route = Route.Plugins) }
+    }
+
+    fun openPluginDocs() {
+        _state.update { it.copy(route = Route.PluginDocs) }
+    }
+
+    fun openPluginDetail(pluginId: String) {
+        _state.update { it.copy(route = Route.PluginDetail(pluginId)) }
+    }
+
+    fun openPluginPanel(pluginId: String, panelId: String) {
+        _state.update { it.copy(route = Route.PluginPanel(pluginId, panelId)) }
+    }
+
+    private fun readZipBytes(uri: Uri): ByteArray {
+        val resolver = getApplication<Application>().contentResolver
+        return resolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > PluginManager.MAX_ZIP_BYTES) {
+                    throw IllegalArgumentException("zip 超过 ${PluginManager.MAX_ZIP_BYTES / 1024 / 1024} MB 上限")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalArgumentException("无法读取所选文件")
+    }
+
+    /** 读取所选 zip 并解析清单，弹出权限确认对话框（暂不安装）。 */
+    fun inspectPluginUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = readZipBytes(uri)
+                    val manifest = pluginManager.inspectZip(bytes).getOrThrow()
+                    PendingPluginInstall(manifest, bytes)
+                }
+            }
+            res.fold(
+                onSuccess = { pending -> _state.update { it.copy(pendingPluginInstall = pending) } },
+                onFailure = { e -> toast("读取插件失败：${e.message ?: "格式不正确"}") },
+            )
+        }
+    }
+
+    fun cancelPluginInstall() {
+        _state.update { it.copy(pendingPluginInstall = null) }
+    }
+
+    /** 用户确认权限后安装暂存的插件 zip。 */
+    fun confirmPluginInstall() {
+        val pending = _state.value.pendingPluginInstall ?: return
+        _state.update { it.copy(pendingPluginInstall = null) }
+        launchInstallPlugin(pending.zipBytes)
+    }
+
+    /** 直接安装 zip 字节（示例插件 / 测试 / 确认后调用）。 */
+    fun installPluginBytes(bytes: ByteArray) {
+        launchInstallPlugin(bytes)
+    }
+
+    private fun launchInstallPlugin(bytes: ByteArray) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.installFromBytes(bytes) }
+            res.fold(
+                onSuccess = { info ->
+                    syncPluginState(pluginManager.plugins.value)
+                    val warn = info.error?.let { "（初始化失败：$it）" }.orEmpty()
+                    toast("已安装插件：${info.manifest.name} v${info.manifest.version}$warn")
+                },
+                onFailure = { e -> toast("安装失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    /** 安装随 APK 打包的示例插件（assets/sample-plugins/ 下的 zip 文件名）。 */
+    fun installSamplePlugin(assetName: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val assets = getApplication<Application>().assets
+                    val bytes = assets.open("sample-plugins/$assetName").use { it.readBytes() }
+                    pluginManager.installFromBytes(bytes).getOrThrow()
+                }
+            }
+            res.fold(
+                onSuccess = { info ->
+                    syncPluginState(pluginManager.plugins.value)
+                    val warn = info.error?.let { "（初始化失败：$it）" }.orEmpty()
+                    toast("已安装示例插件：${info.manifest.name} v${info.manifest.version}$warn")
+                },
+                onFailure = { e -> toast("安装示例插件失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.setEnabled(pluginId, enabled) }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                    val name = pluginManager.pluginInfo(pluginId)?.manifest?.name ?: pluginId
+                    toast(if (enabled) "已启用插件：$name" else "已停用插件：$name")
+                },
+                onFailure = { e -> toast("操作失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    fun uninstallPlugin(pluginId: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.uninstall(pluginId) }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                    val r = _state.value.route
+                    if (r is Route.PluginDetail && r.pluginId == pluginId || r is Route.PluginPanel && r.pluginId == pluginId) {
+                        _state.update { it.copy(route = Route.Plugins) }
+                    }
+                    toast("已卸载插件")
+                },
+                onFailure = { e -> toast("卸载失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    fun savePluginConfig(pluginId: String, values: Map<String, String>) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                var acc: Result<Unit> = Result.success(Unit)
+                for ((key, value) in values) {
+                    val r = pluginManager.updateConfig(pluginId, key, value)
+                    if (r.isFailure) {
+                        acc = r
+                        break
+                    }
+                }
+                acc
+            }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                    toast("已保存插件配置")
+                },
+                onFailure = { e -> toast("保存失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    fun pluginPanelFile(pluginId: String, panelId: String): File? = pluginManager.panelFile(pluginId, panelId)
+
+    /** 面板 WebView 调用插件注册的 JS 处理器；返回 {"ok":true,"result":"..."} 或 {"ok":false,"error":"..."} JSON。 */
+    fun pluginPanelInvoke(pluginId: String, panelId: String, action: String, dataJson: String): String {
+        return pluginManager.invokePanel(pluginId, panelId, action, dataJson).fold(
+            onSuccess = { result ->
+                buildJsonObject {
+                    put("ok", true)
+                    put("result", result ?: "")
+                }.toString()
+            },
+            onFailure = { e ->
+                buildJsonObject {
+                    put("ok", false)
+                    put("error", e.message ?: "面板处理器执行失败")
+                }.toString()
+            },
+        )
+    }
+
+    fun pluginPanelConfigJson(pluginId: String): String = pluginManager.panelGetConfigJson(pluginId)
+    fun pluginPanelStorageGet(pluginId: String, key: String): String? = pluginManager.panelStorageGet(pluginId, key)
+    fun pluginPanelStorageSet(pluginId: String, key: String, value: String) = pluginManager.panelStorageSet(pluginId, key, value)
+    fun pluginPanelStorageRemove(pluginId: String, key: String) = pluginManager.panelStorageRemove(pluginId, key)
+    fun pluginPanelLog(pluginId: String, message: String) = pluginManager.panelLog(pluginId, message)
+    fun pluginPanelNotify(message: String) = pluginManager.panelNotify(message)
 
     fun openSearchProviders() {
         _state.update { it.copy(route = Route.SearchProviders) }
@@ -881,12 +1123,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolRunJs = sessionBefore.toolRunJs,
             toolCallMode = sessionBefore.toolCallMode,
         )
-        val tools = Tooling.specs(sessionSettings, model, searchAvailable)
+        // 已启用插件注册的工具：在非“仅 JS”模式直接下发给模型，在所有允许 JS 的模式下也可经 aict.call 调用
+        val pluginTools = pluginManager.pluginToolSpecs()
+        val pluginToolSpecs = pluginTools.map { t ->
+            val params = runCatching { Json.parseToJsonElement(t.parametersJson).jsonObject }
+                .getOrElse { Json.parseToJsonElement("""{"type":"object","properties":{}}""").jsonObject }
+            val desc = if (t.description.isBlank()) t.title
+            else if (t.description.startsWith(t.title)) t.description
+            else "${t.title}：${t.description}"
+            ToolSpec(name = t.exposedName, description = desc, parameters = params)
+        }
+        val tools = Tooling.specs(sessionSettings, model, searchAvailable, pluginToolSpecs)
         // 只要本会话有可用工具（无论是直接调用还是 run_js 内 SDK 调用），就执行草稿 → 答复工作流
         val hasWorkflow = tools.isNotEmpty()
         val maxToolRounds = settings.maxToolRounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS_LIMIT)
         val sdkEnabled = sessionSettings.toolCallMode != ToolCallMode.DIRECT_ONLY
-        val sdkTools = Tooling.sdkToolNames(sessionSettings, model, searchAvailable)
+        val sdkTools = Tooling.sdkToolNames(sessionSettings, model, searchAvailable, pluginToolSpecs.map { it.name }.toSet())
         val toolGuidance = Tooling.guidance(tools, sdkEnabled, sdkTools)
         val basePrompt = sessionBefore.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
         var systemPrompt = basePrompt
@@ -903,6 +1155,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         streamJob = viewModelScope.launch {
             var lastAssistantId: String? = null
             try {
+                // 插件 beforeRequest 钩子：每次提问前按上下文向系统提示词追加指令（工作流扩展）
+                val hookCtx = buildJsonObject {
+                    put("sessionId", sessionBefore.id)
+                    put("providerId", provider.id)
+                    put("modelId", model.id)
+                    put("providerName", provider.name)
+                    put("userText", lastUserText)
+                    put("lastUserText", lastUserText)
+                    put("messageCount", sessionBefore.messages.size)
+                    put("systemPrompt", systemPrompt)
+                }.toString()
+                val pluginPromptAppend = withContext(Dispatchers.IO) { pluginManager.collectBeforeRequest(hookCtx) }
+                val effectiveSystemPrompt = when {
+                    pluginPromptAppend.isBlank() -> systemPrompt
+                    systemPrompt.isBlank() -> pluginPromptAppend
+                    else -> systemPrompt + "\n\n" + pluginPromptAppend
+                }
                 // 轮数在整个会话内累计：每条助手消息对应一次模型调用，素材编号因此在本会话内唯一
                 var round = sessionBefore.messages.count { it.role == Role.ASSISTANT }
                 var toolRound = 0
@@ -941,7 +1210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     persistSession(withAssistant)
 
-                    var roundSystemPrompt = systemPrompt
+                    var roundSystemPrompt = effectiveSystemPrompt
                     if (firstRound && assistant.search != null && sp != null) {
                         val startedAt = System.currentTimeMillis()
                         val res = SearchClient.search(
@@ -960,7 +1229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             val ctx = SearchClient.buildContext(searchQuery, list, sp.name)
                             if (ctx.isNotBlank()) {
                                 roundSystemPrompt = buildString {
-                                    if (systemPrompt.isNotBlank()) append(systemPrompt).append("\n\n")
+                                    if (effectiveSystemPrompt.isNotBlank()) append(effectiveSystemPrompt).append("\n\n")
                                     append(ctx)
                                 }
                             }
@@ -1077,10 +1346,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         maybeAutoSave()
                         // run_js 内通过 SDK 调用的工具也会生成子运行；先即时写入消息，便于后续工具找到新素材
                         val extraRuns = ArrayList<ToolRun>()
-                        val run = executeTool(c, callId, model, sessionSettings, toolState, extraRuns) { sub ->
+                        val rawRun = executeTool(c, callId, model, sessionSettings, toolState, extraRuns) { sub ->
                             updateAssistant(sessionBefore.id, assistant.id) { m ->
                                 if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
                             }
+                        }
+                        // 插件 afterTool 钩子：在工具结果送回模型前按顺序改写文本
+                        val run = if (rawRun.status == "done" && rawRun.name != Tooling.REPLY) {
+                            val hooked = withContext(Dispatchers.IO) {
+                                runCatching { pluginManager.applyAfterToolHooks(rawRun.name, rawRun.arguments, rawRun.resultText) }
+                                    .getOrDefault(rawRun.resultText)
+                            }
+                            if (hooked != rawRun.resultText) rawRun.copy(resultText = hooked) else rawRun
+                        } else {
+                            rawRun
                         }
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
                             val known = m.toolRuns.mapTo(HashSet()) { it.id }
@@ -1424,7 +1703,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (code.isBlank()) return errorRun(callId, call, "code 不能为空，请提供要执行的 JavaScript 代码")
                     val sdkRuns: MutableList<ToolRun> = java.util.Collections.synchronizedList(ArrayList())
                     // 仅一般调用模式：run_js 只作计算器，不安装 aict SDK；其它模式按会话开关限制可用工具
-                    val sdkAllowed = Tooling.sdkToolNames(settings, model, searchAvailable = false)
+                    val pluginToolNames = pluginManager.pluginToolSpecs().map { it.exposedName }.toSet()
+                    val sdkAllowed = Tooling.sdkToolNames(settings, model, searchAvailable = false, extraNames = pluginToolNames)
                     val bridge = if (sdkAllowed.isEmpty()) {
                         null
                     } else {
@@ -1589,7 +1869,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
-                else -> errorRun(callId, call, "未知工具：${call.name}")
+                else -> {
+                    if (!pluginManager.isPluginTool(call.name)) return errorRun(callId, call, "未知工具：${call.name}")
+                    val res = withContext(Dispatchers.IO) { pluginManager.executeTool(call.name, call.arguments) }
+                    res.fold(
+                        onSuccess = { out ->
+                            ToolRun(
+                                id = callId,
+                                name = call.name,
+                                arguments = call.arguments,
+                                status = "done",
+                                resultText = out.ifBlank { "插件工具执行完成（无输出）" },
+                            )
+                        },
+                        onFailure = { e ->
+                            errorRun(callId, call, "插件工具执行失败：${e.message ?: "未知错误"}")
+                        },
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1634,12 +1931,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return x
     }
 
+    /** 把整轮工作过程耗时写入该轮最后一条助手消息：从本轮首条助手消息创建时算起，到最后一条消息定稿为止。 */
+    private fun stampTurnDuration(messages: List<ChatMessage>, lastId: String, endAt: Long): List<ChatMessage> {
+        val idx = messages.indexOfLast { it.id == lastId }
+        if (idx < 0) return messages
+        var start = idx
+        while (start > 0 && messages[start - 1].role == Role.ASSISTANT) start--
+        val elapsed = (endAt - messages[start].createdAt).coerceAtLeast(1L)
+        return messages.mapIndexed { i, m -> if (i == idx) m.copy(turnDurationMs = elapsed) else m }
+    }
+
     private suspend fun finishGeneration(sessionId: String, messageId: String) {
         activeCall = null
+        val now = System.currentTimeMillis()
         val live = _state.value.session?.takeIf { it.id == sessionId }
         if (live != null) {
-            val msgs = live.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
-            val updated = live.copy(messages = msgs, updatedAt = System.currentTimeMillis())
+            val finalized = live.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
+            val msgs = stampTurnDuration(finalized, messageId, now)
+            val updated = live.copy(messages = msgs, updatedAt = now)
             _state.update { s ->
                 if (s.session?.id == sessionId) {
                     s.copy(
@@ -1658,8 +1967,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 saveMutex.withLock {
                     val disk = repo.loadSession(sessionId)
                     if (disk != null) {
-                        val msgs = disk.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
-                        runCatching { repo.saveSession(disk.copy(messages = msgs, updatedAt = System.currentTimeMillis())) }
+                        val finalized = disk.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
+                        val msgs = stampTurnDuration(finalized, messageId, now)
+                        runCatching { repo.saveSession(disk.copy(messages = msgs, updatedAt = now)) }
                     }
                 }
             }

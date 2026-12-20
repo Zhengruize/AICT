@@ -85,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.aichat.terminal.StreamPhase
 import com.aichat.terminal.data.Attachment
 import com.aichat.terminal.data.AttachmentType
@@ -1071,9 +1072,39 @@ private fun aggregateUsage(messages: List<ChatMessage>): Usage? {
     )
 }
 
+/** 该条助手消息是否包含需要归入「工作过程」的内容（思考、搜索、过程文字、工具调用）。 */
+private fun ChatMessage.hasWorkProcess(): Boolean =
+    search != null || reasoning.isNotBlank() || processText.isNotBlank() ||
+        toolRuns.isNotEmpty() || toolCalls.isNotEmpty()
+
+private fun workStepCount(messages: List<ChatMessage>): Int = messages.sumOf { m ->
+    var n = 0
+    if (m.search != null) n++
+    if (m.reasoning.isNotBlank()) n++
+    if (m.processText.isNotBlank()) n++
+    n += m.toolRuns.size
+    if (m.toolRuns.isEmpty() && m.toolCalls.isNotEmpty()) n++
+    n
+}
+
+private fun formatWorkDuration(ms: Long): String {
+    if (ms <= 0L) return ""
+    if (ms < 1000L) return "不到 1 秒"
+    val total = ms / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return when {
+        h > 0 -> "${h} 小时 ${m} 分"
+        m > 0 -> if (sec > 0) "${m} 分 ${sec} 秒" else "${m} 分"
+        else -> "${sec} 秒"
+    }
+}
+
 /**
  * 一次完整问答的助手侧展示：把同一用户消息之后的所有工具循环合并成一条消息，
- * 只显示一个头像，并在整轮结束后统一显示一次 token 合计、复制、重新生成与模型名。
+ * 只显示一个头像；工作过程整体收进一个可折叠卡片（执行中展开，发布答复后自动折叠并显示用时），
+ * 最终答复始终显示在卡片下方，整轮结束后统一显示一次 token 合计、复制、重新生成与模型名。
  */
 @Composable
 fun AssistantTurnItem(
@@ -1091,6 +1122,24 @@ fun AssistantTurnItem(
     val anyStopped = messages.any { it.stopped }
     val finalText = remember(messages) { messages.lastOrNull { it.content.isNotBlank() }?.content.orEmpty() }
     val modelName = remember(messages) { messages.lastOrNull { it.modelId.isNotBlank() }?.modelId.orEmpty() }
+    val turnKey = messages.firstOrNull()?.id ?: ""
+    val hasProcess = remember(messages) { messages.any { it.hasWorkProcess() } }
+    val steps = remember(messages) { workStepCount(messages) }
+    // 工作过程中默认展开；本轮结束（答复发布 / 停止 / 出错）后自动折叠，之后可手动展开查看
+    var processExpanded by remember(turnKey) { mutableStateOf(anyStreaming) }
+    LaunchedEffect(anyStreaming) { processExpanded = anyStreaming }
+    var nowMs by remember(turnKey) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(anyStreaming) {
+        if (anyStreaming) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(500)
+            }
+        }
+    }
+    val startAt = messages.firstOrNull()?.createdAt ?: 0L
+    val storedDuration = messages.lastOrNull()?.turnDurationMs ?: 0L
+    val elapsedMs = if (anyStreaming) (nowMs - startAt).coerceAtLeast(0L) else storedDuration
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Surface(
             shape = CircleShape,
@@ -1108,8 +1157,20 @@ fun AssistantTurnItem(
         }
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasProcess) {
+                WorkflowProcessCard(
+                    messages = messages,
+                    streamingMessageId = streamingMessageId,
+                    anyStreaming = anyStreaming,
+                    phase = phase,
+                    steps = steps,
+                    elapsedMs = elapsedMs,
+                    expanded = processExpanded,
+                    onToggle = { processExpanded = !processExpanded },
+                )
+            }
             messages.forEachIndexed { idx, msg ->
-                AssistantRoundBody(
+                AssistantRoundAnswer(
                     msg = msg,
                     streaming = streamingMessageId == msg.id,
                     phase = phase,
@@ -1157,15 +1218,77 @@ fun AssistantTurnItem(
     }
 }
 
-/** 单个工具循环内的内容，严格按实际执行顺序：搜索 → 思考 → 过程文字 → 工具卡片 → 最终答复。 */
+/** 整轮「工作过程」总卡片：把搜索、思考、过程文字与全部工具调用卡片收在一起。 */
 @Composable
-private fun AssistantRoundBody(
+private fun WorkflowProcessCard(
+    messages: List<ChatMessage>,
+    streamingMessageId: String?,
+    anyStreaming: Boolean,
+    phase: StreamPhase,
+    steps: Int,
+    elapsedMs: Long,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val duration = formatWorkDuration(elapsedMs)
+    val subtitle = buildString {
+        if (anyStreaming) {
+            val stage = when (phase) {
+                StreamPhase.SEARCHING -> "正在联网搜索"
+                StreamPhase.THINKING -> "正在思考"
+                StreamPhase.ANSWERING -> "正在整理答复"
+                else -> "正在执行"
+            }
+            append(stage)
+            append(" · 已用 ").append(duration.ifEmpty { "不到 1 秒" })
+            if (steps > 0) append(" · ").append(steps).append(" 步")
+        } else {
+            append("已完成")
+            if (duration.isNotEmpty()) append(" · 用时 ").append(duration)
+            if (steps > 0) append(" · 共 ").append(steps).append(" 步")
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            CollapsibleToolHeader(
+                icon = Icons.Default.AccountTree,
+                iconTint = if (anyStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                title = "工作过程",
+                subtitle = subtitle,
+                expanded = expanded,
+                running = anyStreaming,
+                onToggle = onToggle,
+            )
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    messages.forEach { msg ->
+                        AssistantRoundProcess(
+                            msg = msg,
+                            streaming = streamingMessageId != null && streamingMessageId == msg.id,
+                            phase = phase,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 单个工具循环内的过程卡片，严格按实际执行顺序：搜索 → 思考 → 过程文字 → 工具卡片。 */
+@Composable
+private fun AssistantRoundProcess(
     msg: ChatMessage,
     streaming: Boolean,
     phase: StreamPhase,
-    allowRetry: Boolean,
-    onRegenerate: () -> Unit,
-    assets: Map<String, ToolAsset> = emptyMap(),
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         msg.search?.let { search ->
@@ -1195,6 +1318,20 @@ private fun AssistantRoundBody(
                 )
             }
         }
+    }
+}
+
+/** 单个工具循环内的最终答复、进度与错误提示；答复始终显示在工作过程卡片外。 */
+@Composable
+private fun AssistantRoundAnswer(
+    msg: ChatMessage,
+    streaming: Boolean,
+    phase: StreamPhase,
+    allowRetry: Boolean,
+    onRegenerate: () -> Unit,
+    assets: Map<String, ToolAsset> = emptyMap(),
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (msg.content.isNotBlank()) {
             // 长按可拖选部分文字，系统选择工具栏提供「复制 / 全选」；下方复制按钮可一键复制全文
             SelectionContainer {

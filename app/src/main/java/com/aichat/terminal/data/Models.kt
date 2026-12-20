@@ -67,6 +67,8 @@ data class ProviderConfig(
     val headers: Map<String, String> = emptyMap(),
     val models: List<ModelConfig> = emptyList(),
     val builtin: Boolean = false,
+    /** 由插件注册的提供商预设所属插件 id；普通提供商为空 */
+    val pluginId: String = "",
 ) {
     val protocolEndpoint: String
         get() = protocol.endpoint
@@ -127,6 +129,8 @@ data class ChatMessage(
     val toolCalls: List<ToolCall> = emptyList(),
     /** 助手消息：本轮工具执行记录（含生成的图表与 view-assets 图像） */
     val toolRuns: List<ToolRun> = emptyList(),
+    /** 助手消息：整轮工作过程耗时（毫秒），在该轮结束时写入最后一条助手消息 */
+    val turnDurationMs: Long = 0,
 )
 
 @Serializable
@@ -249,6 +253,7 @@ data class ExportMessage(
     val search: WebSearchData? = null,
     val toolCalls: List<ToolCall> = emptyList(),
     val toolRuns: List<ToolRun> = emptyList(),
+    val turnDurationMs: Long = 0,
 )
 
 // ---------------- 工具调用 ----------------
