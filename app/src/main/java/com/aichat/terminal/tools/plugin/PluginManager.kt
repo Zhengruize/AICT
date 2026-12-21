@@ -9,11 +9,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -27,6 +32,7 @@ import java.io.File
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
@@ -78,11 +84,15 @@ class PluginManager(private val context: Context) {
     private val logLock = Any()
     @Volatile
     private var configCache: Map<String, Map<String, String>> = emptyMap()
+    @Volatile
+    private var grantsCache: Map<String, PluginGrants> = emptyMap()
     private val states = ArrayList<InstalledPluginState>()
     private val infos = LinkedHashMap<String, PluginInfo>()
     private val runtimes = LinkedHashMap<String, PluginRuntime>()
     private val logs = HashMap<String, ArrayDeque<String>>()
     private val toolRoutes = HashMap<String, Pair<String, String>>()
+    @Volatile
+    private var pluginToolListCache: List<PluginToolInfo> = emptyList()
     private var loaded = false
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
@@ -91,6 +101,10 @@ class PluginManager(private val context: Context) {
     /** 由 AppViewModel 注入，用于插件调用 notify() 时展示提示。 */
     @Volatile
     var onToast: ((String) -> Unit)? = null
+
+    /** 由 AppViewModel 注入：应用级宿主 API（设置/会话/提供商/工具等）与 Java 互操作对象。 */
+    @Volatile
+    var appHost: PluginAppHost? = null
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -148,11 +162,29 @@ class PluginManager(private val context: Context) {
 
     private fun publishLocked() {
         toolRoutes.clear()
+        val grantMap = LinkedHashMap<String, PluginGrants>()
         for (info in infos.values) {
+            grantMap[info.id] = info.grants
             if (!info.enabled || info.error != null) continue
-            for (t in info.tools) toolRoutes[t.exposedName] = info.id to t.id
+            if (!info.permissionGranted("tools")) continue
+            for (t in info.tools) {
+                if (!info.featureEnabled("tool", t.id)) continue
+                toolRoutes[t.exposedName] = info.id to t.id
+            }
         }
+        grantsCache = grantMap
+        pluginToolListCache = infos.values.filter { it.enabled && it.error == null && it.permissionGranted("tools") }
+            .flatMap { info -> info.tools.filter { info.featureEnabled("tool", it.id) } }
         _plugins.value = states.mapNotNull { infos[it.id] }
+    }
+
+    /** 无锁快照：供插件宿主线程（如 Aict.tools.list）读取，避免与插件调用线程互相等待主锁。 */
+    fun pluginToolSpecsUnsafe(): List<PluginToolInfo> = pluginToolListCache
+
+    /** 运行时宿主线程（JS/DEX）判断权限时使用，不获取主锁避免死锁。 */
+    private fun hostPermissionGranted(pluginId: String, manifest: PluginManifest, key: String): Boolean {
+        val grants = grantsCache[pluginId] ?: PluginGrants()
+        return grants.permissions[key] ?: manifest.defaultPermissionGranted(key)
     }
 
     private fun configMapLocked(manifest: PluginManifest, state: InstalledPluginState): Map<String, String> {
@@ -167,6 +199,8 @@ class PluginManager(private val context: Context) {
     private fun buildInfo(state: InstalledPluginState): PluginInfo {
         val id = state.id
         val dir = File(rootDir, id)
+        val grants = state.grants
+        grantsCache = grantsCache + (id to grants)
         val manifest = parseManifestFile(File(dir, "plugin.json"))
         if (manifest == null) {
             return PluginInfo(
@@ -175,20 +209,43 @@ class PluginManager(private val context: Context) {
                 config = emptyMap(),
                 installedAt = state.installedAt,
                 dirPath = dir.absolutePath,
+                grants = grants,
                 error = "plugin.json 缺失或解析失败，请重新安装",
                 logs = logsSnapshot(id),
             )
         }
         val config = configMapLocked(manifest, state)
         configCache = configCache + (id to config)
+        runtimes.remove(id)?.let { runCatching { it.close() } }
         if (!state.enabled) {
-            return PluginInfo(manifest, false, config, state.installedAt, dir.absolutePath, logs = logs[id]?.toList().orEmpty())
+            return PluginInfo(
+                manifest = manifest,
+                enabled = false,
+                config = config,
+                installedAt = state.installedAt,
+                dirPath = dir.absolutePath,
+                grants = grants,
+                logs = logsSnapshot(id),
+            )
+        }
+        if (manifest.runtime == "dex" && !(grants.permissions["dex"] ?: manifest.defaultPermissionGranted("dex"))) {
+            return PluginInfo(
+                manifest = manifest,
+                enabled = true,
+                config = config,
+                installedAt = state.installedAt,
+                dirPath = dir.absolutePath,
+                grants = grants,
+                error = "权限矩阵已关闭「dex」权限，DEX 插件未加载",
+                logs = logsSnapshot(id),
+            )
         }
         val host = HostImpl(id, manifest)
+        val allowJava = grants.permissions["java"] ?: manifest.defaultPermissionGranted("java")
         val runtime = if (manifest.runtime == "dex") {
             PluginDexRuntimeInstance(dir, manifest, host)
         } else {
-            PluginJsRuntimeInstance(File(dir, manifest.entry), host)
+            PluginJsRuntimeInstance(File(dir, manifest.entry), host, allowJava = allowJava)
         }
         val discovery = runtime.describe()
         if (discovery.isFailure) {
@@ -201,6 +258,7 @@ class PluginManager(private val context: Context) {
                 config = config,
                 installedAt = state.installedAt,
                 dirPath = dir.absolutePath,
+                grants = grants,
                 error = err,
                 logs = logsSnapshot(id),
             )
@@ -216,17 +274,26 @@ class PluginManager(private val context: Context) {
                 parametersJson = t.parametersJson,
             )
         }
+        val protocolPresets = d.protocols
         val providers = d.providers.map { preset ->
+            val rawProto = preset.protocol.trim()
+            val customProto = when {
+                rawProto.startsWith("plugin:", ignoreCase = true) -> rawProto.substringAfter(':').trim()
+                rawProto.lowercase() in setOf("openai-chat", "chat", "openai-responses", "responses", "anthropic", "messages") -> ""
+                protocolPresets.any { it.id == rawProto } -> rawProto
+                else -> ""
+            }
             ProviderConfig(
                 id = pluginProviderId(id, preset.id),
                 name = preset.name,
-                protocol = mapProtocol(preset.protocol),
+                protocol = if (customProto.isNotEmpty()) ApiProtocol.OPENAI_CHAT else mapProtocol(preset.protocol),
                 baseUrl = preset.baseUrl,
                 enabled = true,
                 headers = preset.headers,
                 models = preset.models.map { it.toModelConfig() },
                 builtin = false,
                 pluginId = id,
+                pluginProtocolId = customProto,
             )
         }
         val hooks = d.hooks.map { PluginHookInfo(it, hookDescription(it)) }
@@ -236,17 +303,27 @@ class PluginManager(private val context: Context) {
             config = config,
             installedAt = state.installedAt,
             dirPath = dir.absolutePath,
+            grants = grants,
             tools = tools,
             providers = providers,
             hooks = hooks,
+            protocols = protocolPresets,
+            actions = d.actions,
+            themes = d.themes,
             logs = logsSnapshot(id),
         )
     }
 
     private fun hookDescription(name: String): String = when (name) {
-        "beforeRequest" -> "请求前钩子：可向系统提示词追加内容"
-        "afterTool" -> "工具后钩子：可改写工具返回给模型的结果"
-        else -> "自定义钩子（宿主暂未触发）"
+        "beforeRequest" -> "请求前：可追加/替换系统提示词，或合并模型参数"
+        "beforeTool" -> "工具调用前：可改写参数，或跳过执行并直接返回结果"
+        "afterTool" -> "工具后：可改写工具返回给模型的结果"
+        "generateTitle" -> "标题生成：可自行返回会话标题，覆盖内置标题生成"
+        "onUserMessage" -> "事件：用户消息已写入会话后触发"
+        "onReply" -> "事件：最终答复发布后触发"
+        "onSessionCreate" -> "事件：新建会话后触发"
+        "onSessionDelete" -> "事件：删除会话后触发"
+        else -> "自定义事件/钩子（可通过 Aict.registerHook 监听）"
     }
 
     private fun parseManifestFile(file: File): PluginManifest? {
@@ -504,6 +581,7 @@ class PluginManager(private val context: Context) {
                 keptConfig
             },
             installedAt = System.currentTimeMillis(),
+            grants = existing?.grants ?: PluginGrants(),
         )
         states.removeAll { it.id == id }
         states.add(newState)
@@ -544,7 +622,71 @@ class PluginManager(private val context: Context) {
         infos.remove(pluginId)
         logs.remove(pluginId)
         runCatching { File(rootDir, pluginId).deleteRecursively() }
+        runCatching { File(context.filesDir, "plugin-files/$pluginId").deleteRecursively() }
         runCatching { context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).edit().clear().commit() }
+        persistIndex()
+        publishLocked()
+        Result.success(Unit)
+    }
+
+    /** 权限矩阵：单独授予/关闭某个权限（会重新加载插件；java/dex 等权限影响运行时构建）。 */
+    fun setPermission(pluginId: String, key: String, granted: Boolean): Result<Unit> = synchronized(lock) {
+        ensureLoadedLocked()
+        val k = key.trim().lowercase()
+        if (k !in PLUGIN_PERMISSION_KEYS) return Result.failure(IllegalArgumentException("未知权限：$key"))
+        val idx = states.indexOfFirst { it.id == pluginId }
+        if (idx < 0) return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+        val old = states[idx]
+        val updated = old.copy(grants = old.grants.copy(permissions = old.grants.permissions + (k to granted)))
+        states[idx] = updated
+        appendLogLocked(pluginId, "权限「$k」已${if (granted) "授予" else "关闭"}")
+        infos[pluginId] = buildInfo(updated)
+        persistIndex()
+        publishLocked()
+        Result.success(Unit)
+    }
+
+    /** 权限矩阵：恢复为插件清单声明的默认权限（清空所有显式覆盖与功能关闭项）。 */
+    fun resetGrants(pluginId: String): Result<Unit> = synchronized(lock) {
+        ensureLoadedLocked()
+        val idx = states.indexOfFirst { it.id == pluginId }
+        if (idx < 0) return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+        val updated = states[idx].copy(grants = PluginGrants())
+        states[idx] = updated
+        appendLogLocked(pluginId, "权限与功能已恢复清单默认")
+        infos[pluginId] = buildInfo(updated)
+        persistIndex()
+        publishLocked()
+        Result.success(Unit)
+    }
+
+    /** 权限矩阵：单独开启/关闭某个功能项（tool/hook/panel/provider/protocol/action/theme）。 */
+    fun setFeatureEnabled(pluginId: String, kind: String, featureId: String, enabled: Boolean): Result<Unit> = synchronized(lock) {
+        ensureLoadedLocked()
+        val idx = states.indexOfFirst { it.id == pluginId }
+        if (idx < 0) return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+        val old = states[idx]
+        val g = old.grants
+        fun toggle(list: List<String>): List<String> {
+            val set = LinkedHashSet(list)
+            if (enabled) set.remove(featureId) else set.add(featureId)
+            return set.toList()
+        }
+        val newGrants = when (kind) {
+            "tool" -> g.copy(disabledTools = toggle(g.disabledTools))
+            "hook" -> g.copy(disabledHooks = toggle(g.disabledHooks))
+            "panel" -> g.copy(disabledPanels = toggle(g.disabledPanels))
+            "provider" -> g.copy(disabledProviders = toggle(g.disabledProviders))
+            "protocol" -> g.copy(disabledProtocols = toggle(g.disabledProtocols))
+            "action" -> g.copy(disabledActions = toggle(g.disabledActions))
+            "theme" -> g.copy(disabledThemes = toggle(g.disabledThemes))
+            else -> return Result.failure(IllegalArgumentException("未知功能类型：$kind"))
+        }
+        val updated = old.copy(grants = newGrants)
+        states[idx] = updated
+        val info = infos[pluginId] ?: return Result.failure(IllegalStateException("插件未加载"))
+        infos[pluginId] = info.copy(grants = newGrants)
+        appendLogLocked(pluginId, "功能 $kind/$featureId 已${if (enabled) "开启" else "关闭"}")
         persistIndex()
         publishLocked()
         Result.success(Unit)
@@ -592,16 +734,20 @@ class PluginManager(private val context: Context) {
             return obj.toString()
         }
 
-        override fun http(requestJson: String): String = doHttp(manifest, requestJson)
+        override fun http(requestJson: String): String = doHttp(pluginId, manifest, requestJson)
 
-        override fun storageGet(key: String): String? =
-            context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).getString(key, null)
+        override fun storageGet(key: String): String? {
+            if (!hostPermissionGranted(pluginId, manifest, "storage")) return null
+            return context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).getString(key, null)
+        }
 
         override fun storageSet(key: String, value: String) {
+            if (!hostPermissionGranted(pluginId, manifest, "storage")) return
             context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).edit().putString(key, value).apply()
         }
 
         override fun storageRemove(key: String) {
+            if (!hostPermissionGranted(pluginId, manifest, "storage")) return
             context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).edit().remove(key).apply()
         }
 
@@ -613,23 +759,40 @@ class PluginManager(private val context: Context) {
             val cb = onToast
             if (cb != null) cb(message) else appendLogLocked(pluginId, "[notify] $message")
         }
+
+        override fun hostCall(method: String, argsJson: String): String =
+            handleHostApi(pluginId, manifest, method, argsJson)
+
+        override fun javaObjects(): Map<String, Any> {
+            val map = LinkedHashMap<String, Any>()
+            map["__aict_android_context"] = context
+            map["__aict_plugin_manager"] = this@PluginManager
+            appHost?.let { host ->
+                runCatching { map.putAll(host.javaObjects()) }
+            }
+            return map
+        }
     }
 
     private fun storagePrefsName(pluginId: String) = "aict_plugin_storage_$pluginId"
 
     private fun networkAllowed(manifest: PluginManifest, host: String): Boolean {
         val domains = manifest.networkDomains.map { it.lowercase() }
-        if (domains.isEmpty()) return false
+        // 未填写 networkDomains 或填写 "*"：只要授予 network 权限即可访问任意域名
+        if (domains.isEmpty() || "*" in domains) return true
         return domains.any { d ->
-            d == "*" || d == host || (d.startsWith("*.") && (host == d.removePrefix("*.") || host.endsWith("." + d.removePrefix("*."))))
+            d == host || (d.startsWith("*.") && (host == d.removePrefix("*.") || host.endsWith("." + d.removePrefix("*."))))
         }
     }
 
-    private fun doHttp(manifest: PluginManifest, requestJson: String): String {
+    private fun doHttp(pluginId: String, manifest: PluginManifest, requestJson: String): String {
         fun err(msg: String): String = buildJsonObject {
             put("ok", false)
             put("error", msg)
         }.toString()
+        if (!hostPermissionGranted(pluginId, manifest, "network")) {
+            return err("未授予 network 权限（可在 设置 → 插件 → 权限与功能 中开启）")
+        }
         val obj = runCatching { json.parseToJsonElement(requestJson).jsonObject }.getOrNull()
             ?: return err("http 参数必须是 JSON 对象")
         val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -652,7 +815,7 @@ class PluginManager(private val context: Context) {
             }
         }
         val headersObj = obj["headers"] as? JsonObject
-        val timeoutMs = obj["timeoutMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.coerceIn(1000L, 25_000L) ?: 15_000L
+        val timeoutMs = obj["timeoutMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.coerceIn(1000L, 60_000L) ?: 15_000L
         val builder = Request.Builder().url(url)
         headersObj?.forEach { (k, v) ->
             if (k.isNotBlank() && k.length <= 100) {
@@ -666,8 +829,13 @@ class PluginManager(private val context: Context) {
         }
         val req = runCatching { builder.method(method, reqBody).build() }.getOrElse { return err("构造请求失败：${it.message}") }
         val call = httpClient.newCall(req)
+        // 单次请求使用独立超时客户端（按 timeoutMs）
+        val client = if (timeoutMs == 15_000L) httpClient else httpClient.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
         return runCatching {
-            val response = call.execute()
+            val response = client.newCall(req).execute()
             response.use { resp ->
                 val text = resp.peekBody(MAX_HTTP_RESPONSE_CHARS.toLong() + 16).string().take(MAX_HTTP_RESPONSE_CHARS)
                 val hdr = buildJsonObject {
@@ -685,7 +853,131 @@ class PluginManager(private val context: Context) {
         }
     }
 
-    // ---------------- 对外能力：工具 / 提供商 / 钩子 / 面板 ----------------
+    // ---------------- 通用宿主 API（JS Aict.host / DEX host.call） ----------------
+
+    private fun pluginFilesDir(pluginId: String): File = File(context.filesDir, "plugin-files/$pluginId").apply { mkdirs() }
+
+    private fun resolvePluginFile(pluginId: String, rawPath: String): File {
+        val p = rawPath.trim()
+        if (p.isEmpty()) throw IllegalArgumentException("path 不能为空")
+        if (p.contains('\u0000')) throw IllegalArgumentException("path 含非法字符")
+        if (p == "~") return pluginFilesDir(pluginId)
+        if (p.startsWith("~/")) return File(pluginFilesDir(pluginId), p.removePrefix("~/"))
+        val f = File(p)
+        return if (f.isAbsolute) f else File(pluginFilesDir(pluginId), p)
+    }
+
+    private fun handleHostApi(pluginId: String, manifest: PluginManifest, method: String, argsJson: String): String {
+        fun okEl(v: JsonElement? = null): String = buildJsonObject {
+            put("ok", true)
+            if (v != null) put("result", v)
+        }.toString()
+        fun okStr(s: String): String = buildJsonObject {
+            put("ok", true)
+            put("result", s)
+        }.toString()
+        fun err(msg: String): String = buildJsonObject {
+            put("ok", false)
+            put("error", msg)
+        }.toString()
+        fun allowed(key: String) = hostPermissionGranted(pluginId, manifest, key)
+        val args = runCatching { json.parseToJsonElement(argsJson).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+        fun argStr(key: String): String = args[key]?.let { el ->
+            (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+        }.orEmpty()
+
+        return when {
+            method == "ui.notify" -> {
+                val msg = argStr("message")
+                val cb = onToast
+                if (cb != null) cb(msg) else appendLogLocked(pluginId, "[notify] $msg")
+                okEl()
+            }
+            method.startsWith("files.") -> {
+                if (!allowed("filesystem")) return err("未授予 filesystem 权限（可在 设置 → 插件 → 权限与功能 中开启）")
+                runCatching {
+                    when (method) {
+                        "files.read" -> okStr(resolvePluginFile(pluginId, argStr("path")).readText(Charsets.UTF_8))
+                        "files.readBase64" -> okStr(Base64.getEncoder().encodeToString(resolvePluginFile(pluginId, argStr("path")).readBytes()))
+                        "files.write" -> {
+                            val f = resolvePluginFile(pluginId, argStr("path"))
+                            f.parentFile?.mkdirs()
+                            f.writeText(argStr("content"), Charsets.UTF_8)
+                            okEl(JsonPrimitive(f.absolutePath))
+                        }
+                        "files.append" -> {
+                            val f = resolvePluginFile(pluginId, argStr("path"))
+                            f.parentFile?.mkdirs()
+                            f.appendText(argStr("content"), Charsets.UTF_8)
+                            okEl(JsonPrimitive(f.absolutePath))
+                        }
+                        "files.writeBase64" -> {
+                            val f = resolvePluginFile(pluginId, argStr("path"))
+                            f.parentFile?.mkdirs()
+                            f.writeBytes(Base64.getDecoder().decode(argStr("base64")))
+                            okEl(JsonPrimitive(f.absolutePath))
+                        }
+                        "files.exists" -> okEl(JsonPrimitive(resolvePluginFile(pluginId, argStr("path")).exists()))
+                        "files.list" -> {
+                            val dir = resolvePluginFile(pluginId, argStr("path").ifBlank { "~" })
+                            if (!dir.isDirectory) throw IllegalStateException("不是目录：${dir.absolutePath}")
+                            val arr = buildJsonArray {
+                                dir.listFiles()?.sortedBy { it.name }?.forEach { f ->
+                                    add(buildJsonObject {
+                                        put("name", f.name)
+                                        put("path", f.absolutePath)
+                                        put("isDir", f.isDirectory)
+                                        put("size", f.length())
+                                        put("lastModified", f.lastModified())
+                                    })
+                                }
+                            }
+                            okEl(arr)
+                        }
+                        "files.delete" -> okEl(JsonPrimitive(resolvePluginFile(pluginId, argStr("path")).deleteRecursively()))
+                        "files.mkdirs" -> okEl(JsonPrimitive(resolvePluginFile(pluginId, argStr("path")).mkdirs()))
+                        "files.stat" -> {
+                            val f = resolvePluginFile(pluginId, argStr("path"))
+                            if (!f.exists()) throw IllegalStateException("文件不存在：${f.absolutePath}")
+                            okEl(buildJsonObject {
+                                put("path", f.absolutePath)
+                                put("name", f.name)
+                                put("isDir", f.isDirectory)
+                                put("isFile", f.isFile)
+                                put("size", f.length())
+                                put("lastModified", f.lastModified())
+                            })
+                        }
+                        else -> err("未知文件方法：$method")
+                    }
+                }.getOrElse { e -> err(e.message ?: "文件操作失败") }
+            }
+            method == "tools.call" -> {
+                if (!allowed("tools")) return err("未授予 tools 权限")
+                val host = appHost ?: return err("应用宿主未就绪")
+                host.handlePluginHost(method, argsJson)
+            }
+            else -> {
+                val requiredPerm = when {
+                    method.startsWith("settings.") -> "settings"
+                    method.startsWith("providers.") -> "providers"
+                    method.startsWith("search.") -> "search"
+                    method.startsWith("sessions.") -> "sessions"
+                    method.startsWith("tools.") -> "tools"
+                    method.startsWith("ui.") -> "ui"
+                    method.startsWith("app.") -> ""
+                    else -> ""
+                }
+                if (requiredPerm.isNotEmpty() && !allowed(requiredPerm)) {
+                    return err("未授予 $requiredPerm 权限（可在 设置 → 插件 → 权限与功能 中开启）")
+                }
+                val host = appHost ?: return err("应用宿主未就绪")
+                host.handlePluginHost(method, argsJson)
+            }
+        }
+    }
+
+    // ---------------- 对外能力：工具 / 提供商 / 钩子 / 面板 / 动作 / 协议 ----------------
 
     fun allPlugins(): List<PluginInfo> = synchronized(lock) {
         ensureLoadedLocked()
@@ -697,10 +989,11 @@ class PluginManager(private val context: Context) {
         infos[pluginId]
     }
 
-    /** 已启用插件注册的工具元数据（给 Tooling 转成 ToolSpec）。 */
+    /** 已启用、已授权 tools 权限且功能项开启的插件工具元数据（给 Tooling 转成 ToolSpec）。 */
     fun pluginToolSpecs(): List<PluginToolInfo> = synchronized(lock) {
         ensureLoadedLocked()
-        infos.values.filter { it.enabled && it.error == null }.flatMap { it.tools }
+        infos.values.filter { it.enabled && it.error == null && it.permissionGranted("tools") }
+            .flatMap { info -> info.tools.filter { info.featureEnabled("tool", it.id) } }
     }
 
     fun isPluginTool(exposedName: String): Boolean = synchronized(lock) {
@@ -708,81 +1001,180 @@ class PluginManager(private val context: Context) {
         toolRoutes.containsKey(exposedName)
     }
 
-    fun executeTool(exposedName: String, argsJson: String): Result<String> = synchronized(lock) {
-        ensureLoadedLocked()
-        val route = toolRoutes[exposedName]
-            ?: return Result.failure(IllegalArgumentException("未知插件工具：$exposedName"))
-        val info = infos[route.first]
-        if (info == null || !info.enabled) return Result.failure(IllegalStateException("插件「${route.first}」未启用"))
-        val runtime = runtimes[route.first] ?: return Result.failure(IllegalStateException("插件「${route.first}」运行时未加载"))
-        val res = runtime.invokeTool(route.second, argsJson.ifBlank { "{}" })
-        res.onFailure { e -> appendLogLocked(route.first, "工具 ${route.second} 执行失败：${e.message}") }
-        syncLogsPublished(route.first)
+    fun executeTool(exposedName: String, argsJson: String): Result<String> {
+        // 重要：持有主锁时不能调用插件运行时（JS/DEX），否则插件经宿主 API 回调 tools.call 等会死锁
+        val prep = synchronized(lock) {
+            ensureLoadedLocked()
+            val route = toolRoutes[exposedName]
+                ?: return Result.failure(IllegalArgumentException("未知插件工具或该工具已在权限矩阵中关闭：$exposedName"))
+            val info = infos[route.first]
+            if (info == null || !info.enabled) return Result.failure(IllegalStateException("插件「${route.first}」未启用"))
+            if (!info.permissionGranted("tools") || !info.featureEnabled("tool", route.second)) {
+                return Result.failure(IllegalStateException("插件「${info.manifest.name}」的工具权限或该工具已被关闭"))
+            }
+            val runtime = runtimes[route.first] ?: return Result.failure(IllegalStateException("插件「${route.first}」运行时未加载"))
+            Triple(route.first, route.second, runtime)
+        }
+        val res = prep.third.invokeTool(prep.second, argsJson.ifBlank { "{}" })
+        synchronized(lock) {
+            res.onFailure { e -> appendLogLocked(prep.first, "工具 ${prep.second} 执行失败：${e.message}") }
+            syncLogsPublished(prep.first)
+        }
         val out = res.getOrNull()
-        if (out != null && out.length > 50_000) {
+        return if (out != null && out.length > 50_000) {
             Result.success(out.take(50_000) + "\n…（插件输出过长，已截断）")
         } else {
             res
         }
     }
 
-    /** 已启用插件的提供商预设（ProviderConfig，含 pluginId 字段便于同步移除）。 */
+    /** 已启用且授权 providers 权限的插件提供商预设（含权限矩阵提供商/协议功能开关过滤）。 */
     fun pluginProviders(): List<ProviderConfig> = synchronized(lock) {
         ensureLoadedLocked()
-        infos.values.filter { it.enabled && it.error == null }.flatMap { it.providers }
+        infos.values.filter { it.enabled && it.error == null && it.permissionGranted("providers") }
+            .flatMap { info ->
+                info.providers.filter { p ->
+                    if (!info.featureEnabled("provider", providerPresetLocalId(info, p.id))) return@filter false
+                    if (p.pluginProtocolId.isNotBlank()) {
+                        info.protocols.any { it.id == p.pluginProtocolId } && info.featureEnabled("protocol", p.pluginProtocolId)
+                    } else true
+                }
+            }
     }
 
-    fun collectBeforeRequest(ctxJson: String): String = synchronized(lock) {
-        ensureLoadedLocked()
-        val parts = ArrayList<String>()
+    private fun providerPresetLocalId(info: PluginInfo, providerId: String): String {
+        val prefix = "plugin_" + sanitizeName(info.id) + "_"
+        return if (providerId.startsWith(prefix)) providerId.removePrefix(prefix) else providerId
+    }
+
+    private fun activeHookOwners(hookName: String): List<Pair<PluginInfo, PluginRuntime>> {
+        val out = ArrayList<Pair<PluginInfo, PluginRuntime>>()
         for (info in infos.values) {
             if (!info.enabled || info.error != null) continue
-            if (info.hooks.none { it.name == "beforeRequest" }) continue
-            val runtime = runtimes[info.id] ?: continue
+            if (!info.permissionGranted("hooks")) continue
+            if (info.hooks.none { it.name == hookName }) continue
+            if (!info.featureEnabled("hook", hookName)) continue
+            val rt = runtimes[info.id] ?: continue
+            out.add(info to rt)
+        }
+        return out
+    }
+
+    /** 把 JS 钩子的 {type:"string"|"json",value} 包装与 DEX 的原始返回值统一成 JsonElement。 */
+    private fun decodeHookOutput(raw: String?): JsonElement? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        val el = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return JsonPrimitive(raw)
+        if (el is JsonObject) {
+            val type = (el["type"] as? JsonPrimitive)?.contentOrNull
+            if (type == "string" || type == "json") {
+                val v = el["value"]
+                return when {
+                    v == null || v is JsonNull -> null
+                    v is JsonPrimitive -> v
+                    else -> v
+                }
+            }
+        }
+        return el
+    }
+
+    /** 兼容旧调用：只返回 beforeRequest 钩子追加到系统提示词的文本。 */
+    fun collectBeforeRequest(ctxJson: String): String = applyBeforeRequestHooks(ctxJson).systemPromptAppend
+
+    /**
+     * beforeRequest 钩子：按插件顺序合并 systemPromptAppend、systemPrompt 替换与 params 合并。
+     */
+    fun applyBeforeRequestHooks(ctxJson: String): BeforeRequestHookResult {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners("beforeRequest")
+        }
+        val parts = ArrayList<String>()
+        var overridePrompt: String? = null
+        var mergedParams: JsonObject? = null
+        for ((info, runtime) in owners) {
             val raw = runtime.invokeHook("beforeRequest", ctxJson).getOrElse { e ->
-                appendLogLocked(info.id, "beforeRequest 钩子失败：${e.message}")
+                synchronized(lock) { appendLogLocked(info.id, "beforeRequest 钩子失败：${e.message}") }
                 null
             }
-            syncLogsPublished(info.id)
-            extractPromptAppend(raw)?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
-        }
-        parts.joinToString("\n\n")
-    }
-
-    private fun extractPromptAppend(raw: String?): String? {
-        if (raw.isNullOrBlank() || raw == "null") return null
-        val el = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return raw
-        if (el is JsonPrimitive) return el.contentOrNull
-        val obj = el as? JsonObject ?: return null
-        val type = obj["type"]?.jsonPrimitive?.contentOrNull
-        if (type != null) {
-            val v = obj["value"] ?: return null
-            return when (type) {
-                "string" -> (v as? JsonPrimitive)?.contentOrNull
-                "json" -> (v as? JsonObject)?.let { extractAppendFromObject(it) }
-                else -> null
+            synchronized(lock) { syncLogsPublished(info.id) }
+            val el = decodeHookOutput(raw) ?: continue
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+                is JsonObject -> {
+                    val append = el["systemPromptAppend"]?.let { a ->
+                        when (a) {
+                            is JsonPrimitive -> a.contentOrNull
+                            else -> a.toString()
+                        }
+                    }
+                    if (!append.isNullOrBlank()) parts.add(append)
+                    val sys = el["systemPrompt"]?.let { s -> (s as? JsonPrimitive)?.contentOrNull }
+                    if (!sys.isNullOrBlank()) overridePrompt = sys
+                    val p = el["params"] as? JsonObject
+                    if (p != null) {
+                        val merged = LinkedHashMap<String, JsonElement>()
+                        mergedParams?.let { merged.putAll(it) }
+                        merged.putAll(p)
+                        mergedParams = JsonObject(merged)
+                    }
+                }
+                else -> Unit
             }
         }
-        return extractAppendFromObject(obj)
+        return BeforeRequestHookResult(
+            systemPromptAppend = parts.joinToString("\n\n"),
+            systemPromptOverride = overridePrompt,
+            paramsOverrideJson = mergedParams?.toString(),
+        )
     }
 
-    private fun extractAppendFromObject(obj: JsonObject): String? {
-        val append = obj["systemPromptAppend"]?.let { el ->
-            (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+    /** beforeTool 钩子：可改写工具参数，或 skip=true 直接返回自定义结果（可用来替换内置工具）。 */
+    fun applyBeforeToolHooks(toolName: String, argsJson: String): BeforeToolHookResult {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners("beforeTool")
         }
-        if (!append.isNullOrBlank()) return append
-        val text = obj["text"]?.let { (it as? JsonPrimitive)?.contentOrNull }
-        return text?.takeIf { it.isNotBlank() }
+        var currentArgs = argsJson.ifBlank { "{}" }
+        var skip = false
+        var skipResult: String? = null
+        for ((info, runtime) in owners) {
+            val argsEl = runCatching { json.parseToJsonElement(currentArgs) }.getOrDefault(JsonObject(emptyMap()))
+            val ctxObj = buildJsonObject {
+                put("tool", toolName)
+                put("args", argsEl)
+            }
+            val raw = runtime.invokeHook("beforeTool", ctxObj.toString()).getOrElse { e ->
+                synchronized(lock) { appendLogLocked(info.id, "beforeTool 钩子失败：${e.message}") }
+                null
+            }
+            synchronized(lock) { syncLogsPublished(info.id) }
+            val obj = decodeHookOutput(raw) as? JsonObject ?: continue
+            (obj["args"] as? JsonObject)?.let { currentArgs = it.toString() }
+            val wantSkip = (obj["skip"] as? JsonPrimitive)?.booleanOrNull == true
+            if (wantSkip) {
+                skip = true
+                val r = obj["result"]
+                skipResult = when (r) {
+                    null, is JsonNull -> ""
+                    is JsonPrimitive -> r.contentOrNull ?: r.toString()
+                    else -> r.toString()
+                }
+                synchronized(lock) { appendLogLocked(info.id, "beforeTool 拦截并替换了工具 $toolName 的结果") }
+                break
+            }
+        }
+        return BeforeToolHookResult(argumentsJson = currentArgs, skip = skip, result = skipResult)
     }
 
     /** 工具返回给模型前经过插件 afterTool 钩子改写（按插件加载顺序链式处理）。 */
-    fun applyAfterToolHooks(toolName: String, argsJson: String, resultText: String): String = synchronized(lock) {
-        ensureLoadedLocked()
+    fun applyAfterToolHooks(toolName: String, argsJson: String, resultText: String): String {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners("afterTool")
+        }
         var current = resultText
-        for (info in infos.values) {
-            if (!info.enabled || info.error != null) continue
-            if (info.hooks.none { it.name == "afterTool" }) continue
-            val runtime = runtimes[info.id] ?: continue
+        for ((info, runtime) in owners) {
             val argsEl = runCatching { json.parseToJsonElement(argsJson) }.getOrDefault(JsonObject(emptyMap()))
             val ctxObj = buildJsonObject {
                 put("tool", toolName)
@@ -790,32 +1182,152 @@ class PluginManager(private val context: Context) {
                 put("result", current)
             }
             val raw = runtime.invokeHook("afterTool", ctxObj.toString()).getOrElse { e ->
-                appendLogLocked(info.id, "afterTool 钩子失败：${e.message}")
+                synchronized(lock) { appendLogLocked(info.id, "afterTool 钩子失败：${e.message}") }
                 null
             }
-            syncLogsPublished(info.id)
-            extractHookResult(raw)?.let { transformed ->
-                if (transformed != current) {
-                    appendLogLocked(info.id, "afterTool 改写了工具 $toolName 的结果")
-                    current = transformed
+            synchronized(lock) { syncLogsPublished(info.id) }
+            val transformed = when (val el = decodeHookOutput(raw)) {
+                null -> null
+                is JsonPrimitive -> el.contentOrNull
+                is JsonObject -> el["result"]?.let { r ->
+                    when (r) {
+                        is JsonPrimitive -> r.contentOrNull ?: r.toString()
+                        else -> r.toString()
+                    }
                 }
+                else -> null
+            }
+            if (transformed != null && transformed != current) {
+                synchronized(lock) { appendLogLocked(info.id, "afterTool 改写了工具 $toolName 的结果") }
+                current = transformed
             }
         }
-        current
+        return current
     }
 
-    private fun extractHookResult(raw: String?): String? {
-        if (raw.isNullOrBlank() || raw == "null") return null
-        val el = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return raw
-        if (el is JsonPrimitive) return el.contentOrNull
-        val obj = el as? JsonObject ?: return null
-        val type = obj["type"]?.jsonPrimitive?.contentOrNull
-        if (type == "string") return (obj["value"] as? JsonPrimitive)?.contentOrNull
-        if (type == "json") {
-            val v = obj["value"] as? JsonObject ?: return null
-            return v["result"]?.let { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() }
+    /** generateTitle 钩子：返回非空标题则覆盖内置标题生成。 */
+    fun generateTitleWithPlugins(transcript: String, sessionId: String?): String? {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners("generateTitle")
         }
-        return obj["result"]?.let { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() }
+        val ctxObj = buildJsonObject {
+            put("transcript", transcript)
+            if (!sessionId.isNullOrBlank()) put("sessionId", sessionId)
+        }
+        for ((info, runtime) in owners) {
+            val raw = runtime.invokeHook("generateTitle", ctxObj.toString()).getOrElse { e ->
+                synchronized(lock) { appendLogLocked(info.id, "generateTitle 钩子失败：${e.message}") }
+                null
+            }
+            synchronized(lock) { syncLogsPublished(info.id) }
+            val el = decodeHookOutput(raw) ?: continue
+            val title = when (el) {
+                is JsonPrimitive -> el.contentOrNull
+                is JsonObject -> (el["title"] ?: el["result"])?.let { it as? JsonPrimitive }?.contentOrNull
+                else -> null
+            }
+            if (!title.isNullOrBlank()) {
+                synchronized(lock) { appendLogLocked(info.id, "generateTitle 返回了自定义标题") }
+                return title.trim()
+            }
+        }
+        return null
+    }
+
+    /** 事件型钩子（onUserMessage / onReply / onSessionCreate / onSessionDelete 等），忽略返回值与失败。 */
+    fun dispatchObserveHooks(event: String, ctxJson: String) {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners(event)
+        }
+        for ((info, runtime) in owners) {
+            runtime.invokeHook(event, ctxJson).onFailure { e ->
+                synchronized(lock) { appendLogLocked(info.id, "$event 钩子失败：${e.message}") }
+            }
+            synchronized(lock) { syncLogsPublished(info.id) }
+        }
+    }
+
+    fun executeAction(pluginId: String, actionId: String, ctxJson: String): Result<String> {
+        val runtime = synchronized(lock) {
+            ensureLoadedLocked()
+            val info = infos[pluginId] ?: return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+            if (!info.enabled) return Result.failure(IllegalStateException("插件未启用"))
+            if (!info.permissionGranted("ui")) return Result.failure(IllegalStateException("未授予 ui 权限"))
+            if (!info.featureEnabled("action", actionId)) return Result.failure(IllegalStateException("该动作已在权限矩阵中关闭"))
+            if (info.actions.none { it.id == actionId }) return Result.failure(IllegalArgumentException("未知动作：$actionId"))
+            runtimes[pluginId] ?: return Result.failure(IllegalStateException("插件运行时未加载"))
+        }
+        val res = runtime.invokeAction(actionId, ctxJson.ifBlank { "{}" })
+        synchronized(lock) {
+            res.onFailure { e -> appendLogLocked(pluginId, "动作 $actionId 执行失败：${e.message}") }
+            syncLogsPublished(pluginId)
+        }
+        return res
+    }
+
+    // ---------------- 自定义协议适配器 ----------------
+
+    private inner class ProtocolAdapterImpl(
+        private val pluginId: String,
+        private val protocolId: String,
+        private val runtime: PluginRuntime,
+    ) : PluginProtocolAdapter {
+        @Volatile
+        private var state: String = "{}"
+
+        private fun updateState(raw: String) {
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+            val s = obj["state"]
+            if (s != null && s !is JsonNull) state = s.toString()
+        }
+
+        override fun buildRequest(ctxJson: String): Result<String> {
+            val res = runtime.invokeProtocol(protocolId, "build", ctxJson)
+            res.onSuccess { updateState(it) }
+            res.onFailure { appendLogLocked(pluginId, "协议 $protocolId build 失败：${it.message}") }
+            return res
+        }
+
+        override fun onEvent(stateJson: String, eventData: String): Result<String> {
+            val payload = buildJsonObject {
+                put("event", eventData)
+                put("state", runCatching { json.parseToJsonElement(stateJson) }.getOrDefault(JsonObject(emptyMap())))
+            }.toString()
+            val res = runtime.invokeProtocol(protocolId, "event", payload)
+            res.onSuccess { updateState(it) }
+            res.onFailure { appendLogLocked(pluginId, "协议 $protocolId event 失败：${it.message}") }
+            return res
+        }
+
+        override fun onResponse(stateJson: String, body: String): Result<String> {
+            val payload = buildJsonObject {
+                put("body", body)
+                put("state", runCatching { json.parseToJsonElement(stateJson) }.getOrDefault(JsonObject(emptyMap())))
+            }.toString()
+            val res = runtime.invokeProtocol(protocolId, "response", payload)
+            res.onSuccess { updateState(it) }
+            res.onFailure { appendLogLocked(pluginId, "协议 $protocolId response 失败：${it.message}") }
+            return res
+        }
+
+        override fun currentState(): String = state
+    }
+
+    /** 为使用插件自定义协议的提供商创建适配器；权限/功能开关不满足时返回 null。 */
+    fun protocolAdapterFor(provider: ProviderConfig): PluginProtocolAdapter? = synchronized(lock) {
+        ensureLoadedLocked()
+        val protoId = provider.pluginProtocolId.trim()
+        if (protoId.isEmpty()) return null
+        val pid = provider.pluginId
+        val info = infos[pid] ?: return null
+        if (!info.enabled || info.error != null) return null
+        if (!info.permissionGranted("providers")) return null
+        if (!info.featureEnabled("protocol", protoId)) return null
+        if (info.protocols.none { it.id == protoId }) return null
+        val runtime = runtimes[pid] ?: return null
+        ProtocolAdapterImpl(pid, protoId, runtime)
     }
 
     // ---------------- 面板 ----------------
@@ -823,6 +1335,7 @@ class PluginManager(private val context: Context) {
     fun panelFile(pluginId: String, panelId: String): File? = synchronized(lock) {
         ensureLoadedLocked()
         val info = infos[pluginId] ?: return null
+        if (!info.permissionGranted("ui") || !info.featureEnabled("panel", panelId)) return null
         val panel = info.manifest.panels.firstOrNull { it.id == panelId } ?: return null
         val dir = File(info.dirPath)
         val file = File(dir, panel.entry)
@@ -841,35 +1354,50 @@ class PluginManager(private val context: Context) {
         obj.toString()
     }
 
-    fun panelStorageGet(pluginId: String, key: String): String? =
-        context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).getString(key, null)
+    private fun pluginStorageAllowed(pluginId: String): Boolean {
+        val info = infos[pluginId] ?: return false
+        return info.permissionGranted("storage")
+    }
+
+    fun panelStorageGet(pluginId: String, key: String): String? {
+        if (!pluginStorageAllowed(pluginId)) return null
+        return context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).getString(key, null)
+    }
 
     fun panelStorageSet(pluginId: String, key: String, value: String) {
+        if (!pluginStorageAllowed(pluginId)) return
         context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).edit().putString(key, value).apply()
     }
 
     fun panelStorageRemove(pluginId: String, key: String) {
+        if (!pluginStorageAllowed(pluginId)) return
         context.getSharedPreferences(storagePrefsName(pluginId), Context.MODE_PRIVATE).edit().remove(key).apply()
     }
 
     fun panelLog(pluginId: String, message: String) {
-        synchronized(lock) { appendLogLocked(pluginId, message) }
+        appendLogLocked(pluginId, message)
     }
 
     fun panelNotify(message: String) {
         val cb = onToast
-        if (cb != null) cb(message) else synchronized(lock) { appendLogLocked("", "[notify] $message") }
+        if (cb != null) cb(message) else appendLogLocked("", "[notify] $message")
     }
 
-    fun invokePanel(pluginId: String, panelId: String, action: String, dataJson: String): Result<String?> = synchronized(lock) {
-        ensureLoadedLocked()
-        val info = infos[pluginId] ?: return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
-        if (!info.enabled) return Result.failure(IllegalStateException("插件未启用"))
-        val runtime = runtimes[pluginId] ?: return Result.failure(IllegalStateException("插件运行时未加载"))
+    fun invokePanel(pluginId: String, panelId: String, action: String, dataJson: String): Result<String?> {
+        val runtime = synchronized(lock) {
+            ensureLoadedLocked()
+            val info = infos[pluginId] ?: return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+            if (!info.enabled) return Result.failure(IllegalStateException("插件未启用"))
+            if (!info.permissionGranted("ui")) return Result.failure(IllegalStateException("未授予 ui 权限"))
+            if (!info.featureEnabled("panel", panelId)) return Result.failure(IllegalStateException("该面板已在权限矩阵中关闭"))
+            runtimes[pluginId] ?: return Result.failure(IllegalStateException("插件运行时未加载"))
+        }
         val res = runtime.invokePanel(panelId, action, dataJson.ifBlank { "{}" })
-        res.onFailure { e -> appendLogLocked(pluginId, "面板处理器 $panelId/$action 失败：${e.message}") }
-        syncLogsPublished(pluginId)
-        res
+        synchronized(lock) {
+            res.onFailure { e -> appendLogLocked(pluginId, "面板处理器 $panelId/$action 失败：${e.message}") }
+            syncLogsPublished(pluginId)
+        }
+        return res
     }
 
     fun logsOf(pluginId: String): List<String> = logsSnapshot(pluginId)

@@ -69,6 +69,8 @@ data class ProviderConfig(
     val builtin: Boolean = false,
     /** 由插件注册的提供商预设所属插件 id；普通提供商为空 */
     val pluginId: String = "",
+    /** 插件自定义协议 id（非空时由插件协议适配器负责请求与流解析，protocol 字段仅作回退显示） */
+    val pluginProtocolId: String = "",
 ) {
     val protocolEndpoint: String
         get() = protocol.endpoint

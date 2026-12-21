@@ -46,7 +46,9 @@ import com.aichat.terminal.tools.FlowSpec
 import com.aichat.terminal.tools.SvgRenderer
 import com.aichat.terminal.tools.Tooling
 import com.aichat.terminal.tools.ToolSpec
+import com.aichat.terminal.tools.plugin.BeforeToolHookResult
 import com.aichat.terminal.tools.plugin.PendingPluginInstall
+import com.aichat.terminal.tools.plugin.PluginAppHost
 import com.aichat.terminal.tools.plugin.PluginInfo
 import com.aichat.terminal.tools.plugin.PluginManager
 import com.aichat.terminal.tools.arr
@@ -72,11 +74,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import java.io.File
@@ -91,6 +96,7 @@ sealed interface Route {
     data object Plugins : Route
     data class PluginDetail(val pluginId: String) : Route
     data class PluginPanel(val pluginId: String, val panelId: String) : Route
+    data object PluginPermissions : Route
     data object PluginDocs : Route
 }
 
@@ -147,6 +153,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
     private val secrets = SecretStore(app)
     private val pluginManager = PluginManager(app)
+    private val pluginJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+        encodeDefaults = true
+    }
+    private val pluginToolCallDepth = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -168,6 +181,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         pluginManager.onToast = { msg -> _events.tryEmit(msg) }
+        pluginManager.appHost = object : PluginAppHost {
+            override fun handlePluginHost(method: String, argsJson: String): String =
+                handlePluginHostApi(method, argsJson)
+
+            override fun javaObjects(): Map<String, Any> = mapOf("__aict_app" to this@AppViewModel)
+        }
         viewModelScope.launch {
             val init = withContext(Dispatchers.IO) {
                 runCatching { pluginManager.loadAll() }
@@ -356,6 +375,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Route.Plugins -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.PluginDetail -> _state.update { it.copy(route = Route.Plugins) }
             is Route.PluginPanel -> _state.update { it.copy(route = Route.PluginDetail(r.pluginId)) }
+            is Route.PluginPermissions -> _state.update { it.copy(route = Route.Plugins) }
             is Route.PluginDocs -> _state.update { it.copy(route = Route.Plugins) }
             is Route.Tabs -> if (r.tab != Tab.CHATS) _state.update { it.copy(route = Route.Tabs(Tab.CHATS)) }
         }
@@ -392,6 +412,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openPluginDocs() {
         _state.update { it.copy(route = Route.PluginDocs) }
+    }
+
+    fun openPluginPermissions() {
+        _state.update { it.copy(route = Route.PluginPermissions) }
+    }
+
+    /** 应用插件注册的主题预设主色到应用自定义主题色。 */
+    fun applyPluginTheme(hex: String) {
+        val raw = hex.trim().removePrefix("#")
+        if (!Regex("^[0-9a-fA-F]{6}$").matches(raw)) {
+            toast("主题色格式需为 #RRGGBB")
+            return
+        }
+        val color = (0xFF000000L or raw.toLong(16)).toULong().toLong()
+        updateSettings { it.copy(customColorEnabled = true, customColor = color) }
+        toast("已应用插件主题色 #${raw.uppercase()}")
     }
 
     fun openPluginDetail(pluginId: String) {
@@ -543,6 +579,401 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun pluginHostOk(result: JsonElement? = null): String = buildJsonObject {
+        put("ok", true)
+        if (result != null) put("result", result)
+    }.toString()
+
+    private fun pluginHostErr(message: String): String = buildJsonObject {
+        put("ok", false)
+        put("error", message)
+    }.toString()
+
+    /** 插件宿主 API（JS Aict.host / DEX host.call）：应用设置、提供商、搜索、会话、工具与界面主题。 */
+    private fun handlePluginHostApi(method: String, argsJson: String): String {
+        return try {
+            val args = runCatching { pluginJson.parseToJsonElement(argsJson).jsonObject }
+                .getOrDefault(JsonObject(emptyMap()))
+            fun str(key: String): String = args[key]?.let { el ->
+                (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+            }.orEmpty()
+            when (method) {
+                "app.info" -> {
+                    val st = _state.value
+                    pluginHostOk(buildJsonObject {
+                        put("versionName", "3.2.0")
+                        put("packageName", getApplication<Application>().packageName)
+                        put("sdkInt", android.os.Build.VERSION.SDK_INT)
+                        put("filesDir", getApplication<Application>().filesDir.absolutePath)
+                        put("pluginsDir", File(getApplication<Application>().filesDir, "plugins").absolutePath)
+                        put("currentProviderId", st.settings.currentProviderId ?: "")
+                        put("currentModelId", st.settings.currentModelId ?: "")
+                        put("pluginCount", st.plugins.size)
+                    })
+                }
+                "settings.get" -> pluginHostOk(pluginJson.encodeToJsonElement(AppSettings.serializer(), _state.value.settings))
+                "settings.update" -> {
+                    val cur = pluginJson.encodeToJsonElement(AppSettings.serializer(), _state.value.settings).jsonObject
+                    val merged = JsonObject(LinkedHashMap<String, JsonElement>().apply {
+                        putAll(cur)
+                        putAll(args)
+                    })
+                    val normalized = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(merged)
+                        // 允许插件传小写主题模式（dark / light / system）
+                        (merged["themeMode"] as? JsonPrimitive)?.contentOrNull?.let { m ->
+                            val up = m.trim().uppercase()
+                            if (up in setOf("SYSTEM", "LIGHT", "DARK")) put("themeMode", JsonPrimitive(up))
+                        }
+                    }
+                    var updated = pluginJson.decodeFromJsonElement(AppSettings.serializer(), JsonObject(normalized))
+                    updated = updated.copy(maxToolRounds = updated.maxToolRounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS_LIMIT))
+                    updateSettings { updated }
+                    pluginHostOk(pluginJson.encodeToJsonElement(AppSettings.serializer(), _state.value.settings))
+                }
+                "providers.list" -> {
+                    val arr = buildJsonArray {
+                        _state.value.providers.forEach { add(pluginJson.encodeToJsonElement(ProviderConfig.serializer(), it)) }
+                    }
+                    pluginHostOk(arr)
+                }
+                "providers.add", "providers.update" -> {
+                    var p = if (method == "providers.update") {
+                        val id = str("id")
+                        val existing = _state.value.providers.firstOrNull { it.id == id }
+                            ?: return pluginHostErr("提供商不存在：$id")
+                        val cur = pluginJson.encodeToJsonElement(ProviderConfig.serializer(), existing).jsonObject
+                        val merged = JsonObject(LinkedHashMap<String, JsonElement>().apply {
+                            putAll(cur)
+                            putAll(args)
+                            put("id", JsonPrimitive(id))
+                        })
+                        pluginJson.decodeFromJsonElement(ProviderConfig.serializer(), merged)
+                    } else {
+                        val withId = if (args["id"] == null || args["id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+                            JsonObject(args + ("id" to JsonPrimitive("plugin-" + newId().take(8))))
+                        } else args
+                        val decoded = pluginJson.decodeFromJsonElement(ProviderConfig.serializer(), withId)
+                        if (_state.value.providers.any { it.id == decoded.id }) decoded.copy(id = decoded.id + "-" + newId().take(4)) else decoded
+                    }
+                    val apiKey = args["apiKey"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                    saveProvider(p.copy(builtin = false), apiKey)
+                    val saved = _state.value.providers.firstOrNull { it.id == p.id } ?: p
+                    pluginHostOk(pluginJson.encodeToJsonElement(ProviderConfig.serializer(), saved))
+                }
+                "providers.remove" -> {
+                    val id = str("id")
+                    if (id.isBlank()) return pluginHostErr("缺少 id")
+                    hostRemoveProvider(id)
+                    pluginHostOk()
+                }
+                "providers.setApiKey" -> {
+                    val id = str("id")
+                    if (id.isBlank()) return pluginHostErr("缺少 id")
+                    val key = str("key")
+                    runCatching { secrets.put(id, key) }
+                    keyCache[id] = key
+                    pluginHostOk()
+                }
+                "providers.getApiKey" -> pluginHostOk(JsonPrimitive(apiKey(str("id"))))
+                "providers.setCurrent" -> {
+                    val pid = str("providerId")
+                    val mid = str("modelId")
+                    if (findModel(_state.value.providers, pid, mid) == null) return pluginHostErr("提供商或模型不存在")
+                    selectModel(pid, mid)
+                    pluginHostOk()
+                }
+                "search.list" -> {
+                    val arr = buildJsonArray {
+                        _state.value.searchProviders.forEach { add(pluginJson.encodeToJsonElement(SearchProviderConfig.serializer(), it)) }
+                    }
+                    pluginHostOk(arr)
+                }
+                "search.add", "search.update" -> {
+                    val withId = if (args["id"] == null || args["id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+                        JsonObject(args + ("id" to JsonPrimitive("plugin-search-" + newId().take(8))))
+                    } else args
+                    val normalizedSearch = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(withId)
+                        (withId["kind"] as? JsonPrimitive)?.contentOrNull?.let { k ->
+                            val up = k.trim().uppercase()
+                            if (up == "DEEPSEEK" || up == "TAVILY") put("kind", JsonPrimitive(up))
+                        }
+                    }
+                    var sp = pluginJson.decodeFromJsonElement(SearchProviderConfig.serializer(), JsonObject(normalizedSearch))
+                    val apiKey = args["apiKey"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                    if (apiKey != null) {
+                        runCatching { secrets.put("search:${sp.id}", apiKey) }
+                        searchKeyCache[sp.id] = apiKey
+                    }
+                    val list = if (_state.value.searchProviders.any { it.id == sp.id }) {
+                        _state.value.searchProviders.map { if (it.id == sp.id) sp else it }
+                    } else _state.value.searchProviders + sp
+                    _state.update { it.copy(searchProviders = list) }
+                    persistConfig()
+                    pluginHostOk(pluginJson.encodeToJsonElement(SearchProviderConfig.serializer(), sp))
+                }
+                "search.remove" -> {
+                    val id = str("id")
+                    val list = _state.value.searchProviders.filterNot { it.id == id }
+                    runCatching { secrets.remove("search:$id") }
+                    searchKeyCache.remove(id)
+                    var settings = _state.value.settings
+                    if (settings.searchProviderId == id) settings = settings.copy(searchProviderId = list.firstOrNull()?.id)
+                    _state.update { it.copy(searchProviders = list, settings = settings) }
+                    persistConfig()
+                    pluginHostOk()
+                }
+                "search.setApiKey" -> {
+                    val id = str("id")
+                    val key = str("key")
+                    runCatching { secrets.put("search:$id", key) }
+                    searchKeyCache[id] = key
+                    pluginHostOk()
+                }
+                "search.setCurrent" -> {
+                    val id = str("id")
+                    if (_state.value.searchProviders.none { it.id == id }) return pluginHostErr("搜索服务不存在")
+                    updateSettings { it.copy(searchProviderId = id) }
+                    pluginHostOk()
+                }
+                "sessions.list" -> {
+                    val sessions = runCatching { repo.listSessions() }.getOrDefault(emptyList())
+                    val arr = buildJsonArray {
+                        sessions.forEach { sess ->
+                            add(pluginJson.encodeToJsonElement(ChatSession.serializer(), sess))
+                        }
+                    }
+                    pluginHostOk(arr)
+                }
+                "sessions.get" -> {
+                    val id = str("id")
+                    val live = _state.value.session?.takeIf { it.id == id }
+                    val sess = live ?: runCatching { repo.loadSession(id) }.getOrNull()
+                        ?: return pluginHostErr("会话不存在：$id")
+                    pluginHostOk(pluginJson.encodeToJsonElement(ChatSession.serializer(), sess))
+                }
+                "sessions.create" -> {
+                    val base = ChatSession()
+                    val cur = pluginJson.encodeToJsonElement(ChatSession.serializer(), base).jsonObject
+                    val merged = JsonObject(LinkedHashMap<String, JsonElement>().apply {
+                        putAll(cur)
+                        putAll(args)
+                    })
+                    var sess = pluginJson.decodeFromJsonElement(ChatSession.serializer(), merged)
+                    if (sess.id.isBlank()) sess = sess.copy(id = newId())
+                    sess = sess.copy(createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
+                    runBlocking(Dispatchers.IO) { saveMutex.withLock { runCatching { repo.saveSession(sess) } } }
+                    refreshSessions()
+                    pluginHostOk(pluginJson.encodeToJsonElement(ChatSession.serializer(), sess))
+                }
+                "sessions.update" -> {
+                    val id = str("id")
+                    val existing = _state.value.session?.takeIf { it.id == id }
+                        ?: runCatching { repo.loadSession(id) }.getOrNull()
+                        ?: return pluginHostErr("会话不存在：$id")
+                    val cur = pluginJson.encodeToJsonElement(ChatSession.serializer(), existing).jsonObject
+                    val merged = JsonObject(LinkedHashMap<String, JsonElement>().apply {
+                        putAll(cur)
+                        putAll(args)
+                        put("id", JsonPrimitive(id))
+                    })
+                    val updated = pluginJson.decodeFromJsonElement(ChatSession.serializer(), merged)
+                        .copy(id = id, updatedAt = System.currentTimeMillis())
+                    runBlocking(Dispatchers.IO) { saveMutex.withLock { runCatching { repo.saveSession(updated) } } }
+                    if (_state.value.session?.id == id) _state.update { it.copy(session = updated) }
+                    refreshSessions()
+                    pluginHostOk(pluginJson.encodeToJsonElement(ChatSession.serializer(), updated))
+                }
+                "sessions.remove" -> {
+                    val id = str("id")
+                    runBlocking(Dispatchers.IO) { runCatching { repo.deleteSession(id) } }
+                    _state.update { st ->
+                        if (st.session?.id == id) {
+                            st.copy(
+                                session = null,
+                                route = if (st.route is Route.Chat) Route.Tabs(Tab.CHATS) else st.route,
+                            )
+                        } else st
+                    }
+                    refreshSessions()
+                    pluginHostOk()
+                }
+                "tools.list" -> {
+                    val st = _state.value
+                    val pair = currentSelection()
+                    val model = pair?.second ?: ModelConfig(id = "", name = "")
+                    val sess = st.session
+                    val sessionSettings = st.settings.copy(
+                        searchMode = sess?.searchMode ?: st.settings.searchMode,
+                        toolDrawSvg = sess?.toolDrawSvg ?: true,
+                        toolDrawChart = sess?.toolDrawChart ?: true,
+                        toolDrawFlow = sess?.toolDrawFlow ?: true,
+                        toolViewAssets = sess?.toolViewAssets ?: true,
+                        toolRunJs = sess?.toolRunJs ?: true,
+                        toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
+                    )
+                    val pluginSpecs = pluginManager.pluginToolSpecsUnsafe().map { t ->
+                        val params = runCatching { pluginJson.parseToJsonElement(t.parametersJson).jsonObject }
+                            .getOrElse { JsonObject(emptyMap()) }
+                        ToolSpec(t.exposedName, t.description.ifBlank { t.title }, params)
+                    }
+                    val specs = Tooling.specs(sessionSettings, model, searchAvailable = true, extraTools = pluginSpecs)
+                    val arr = buildJsonArray {
+                        specs.forEach { spec ->
+                            add(buildJsonObject {
+                                put("name", spec.name)
+                                put("description", spec.description)
+                                put("parameters", spec.parameters)
+                            })
+                        }
+                    }
+                    pluginHostOk(arr)
+                }
+                "tools.call" -> {
+                    val name = str("name")
+                    if (name.isBlank()) return pluginHostErr("缺少工具名 name")
+                    val argsEl = args["arguments"] ?: JsonObject(emptyMap())
+                    val argsStr = when (argsEl) {
+                        is JsonPrimitive -> argsEl.contentOrNull ?: "{}"
+                        else -> argsEl.toString()
+                    }
+                    if (pluginToolCallDepth.get() >= 8) return pluginHostErr("工具调用嵌套过深（上限 8 层）")
+                    val pair = currentSelection() ?: return pluginHostErr("尚未选择模型")
+                    val st = _state.value
+                    val sess = st.session
+                    val sessionSettings = st.settings.copy(
+                        searchMode = sess?.searchMode ?: st.settings.searchMode,
+                        toolDrawSvg = sess?.toolDrawSvg ?: true,
+                        toolDrawChart = sess?.toolDrawChart ?: true,
+                        toolDrawFlow = sess?.toolDrawFlow ?: true,
+                        toolViewAssets = sess?.toolViewAssets ?: true,
+                        toolRunJs = sess?.toolRunJs ?: true,
+                        toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
+                    )
+                    pluginToolCallDepth.incrementAndGet()
+                    val result = try {
+                        runBlocking(Dispatchers.IO) {
+                            val state = ToolRoundState(round = 1, assetSeq = 0)
+                            val callId = "plugin_" + newId().take(10)
+                            executeTool(
+                                ToolCall(id = callId, name = name, arguments = argsStr.ifBlank { "{}" }),
+                                callId,
+                                pair.second,
+                                sessionSettings,
+                                state,
+                            )
+                        }
+                    } finally {
+                        pluginToolCallDepth.decrementAndGet()
+                    }
+                    if (result.status == "error") {
+                        pluginHostErr(result.error ?: result.resultText.ifBlank { "工具执行失败" })
+                    } else {
+                        pluginHostOk(JsonPrimitive(result.resultText))
+                    }
+                }
+                "ui.setThemeColor" -> {
+                    val raw = str("color").trim()
+                    if (!Regex("^#?[0-9a-fA-F]{6}$").matches(raw)) return pluginHostErr("颜色需为 #RRGGBB 格式")
+                    val hex = raw.removePrefix("#")
+                    val color = (0xFF000000L or hex.toLong(16)).toULong().toLong()
+                    updateSettings { it.copy(customColorEnabled = true, customColor = color) }
+                    pluginHostOk(JsonPrimitive("#" + hex.uppercase()))
+                }
+                else -> pluginHostErr("未知宿主方法：$method")
+            }
+        } catch (e: Exception) {
+            pluginHostErr(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun mergeModelParams(base: String, overrideJson: String): String {
+        val b = runCatching { pluginJson.parseToJsonElement(base).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+        val o = runCatching { pluginJson.parseToJsonElement(overrideJson).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+        return JsonObject(LinkedHashMap<String, JsonElement>().apply {
+            putAll(b)
+            putAll(o)
+        }).toString()
+    }
+
+    private fun hostRemoveProvider(providerId: String) {
+        runCatching { secrets.remove(providerId) }
+        keyCache.remove(providerId)
+        val providers = _state.value.providers.filterNot { it.id == providerId }
+        var settings = _state.value.settings
+        if (settings.currentProviderId == providerId) {
+            val first = providers.firstOrNull { it.enabled && it.models.isNotEmpty() }
+                ?: providers.firstOrNull { it.models.isNotEmpty() }
+            settings = settings.copy(
+                currentProviderId = first?.id.orEmpty(),
+                currentModelId = first?.models?.firstOrNull()?.id.orEmpty(),
+            )
+        }
+        _state.update { it.copy(providers = providers, settings = settings) }
+        persistConfig()
+    }
+
+    /** 权限矩阵：授予/关闭单个权限（java/dex 等会重新加载插件运行时）。 */
+    fun setPluginPermission(pluginId: String, key: String, granted: Boolean) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.setPermission(pluginId, key, granted) }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                    toast("已${if (granted) "授予" else "关闭"}权限：${com.aichat.terminal.tools.plugin.pluginPermissionTitle(key)}")
+                },
+                onFailure = { e -> toast("修改权限失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    fun resetPluginGrants(pluginId: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.resetGrants(pluginId) }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                    toast("已恢复清单默认权限")
+                },
+                onFailure = { e -> toast("恢复失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    /** 权限矩阵：开启/关闭某个功能项（工具、钩子、面板、提供商、协议、动作、主题）。 */
+    fun setPluginFeatureEnabled(pluginId: String, kind: String, featureId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { pluginManager.setFeatureEnabled(pluginId, kind, featureId, enabled) }
+            res.fold(
+                onSuccess = {
+                    syncPluginState(pluginManager.plugins.value)
+                },
+                onFailure = { e -> toast("修改功能开关失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
+    /** 执行插件注册的界面动作（聊天栏 / 插件详情按钮）。 */
+    fun runPluginAction(pluginId: String, actionId: String) {
+        viewModelScope.launch {
+            val st = _state.value
+            val sess = st.session
+            val ctx = buildJsonObject {
+                put("sessionId", sess?.id ?: "")
+                put("sessionTitle", sess?.title ?: "")
+                put("lastUserText", sess?.messages?.lastOrNull { it.role == Role.USER }?.content ?: "")
+                put("currentProviderId", st.settings.currentProviderId ?: "")
+                put("currentModelId", st.settings.currentModelId ?: "")
+            }.toString()
+            val res = withContext(Dispatchers.IO) { pluginManager.executeAction(pluginId, actionId, ctx) }
+            res.fold(
+                onSuccess = { out -> if (out.isNotBlank()) toast(out.take(400)) },
+                onFailure = { e -> toast("动作执行失败：${e.message ?: "未知错误"}") },
+            )
+        }
+    }
+
     fun pluginPanelFile(pluginId: String, panelId: String): File? = pluginManager.panelFile(pluginId, panelId)
 
     /** 面板 WebView 调用插件注册的 JS 处理器；返回 {"ok":true,"result":"..."} 或 {"ok":false,"error":"..."} JSON。 */
@@ -653,6 +1084,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(route = Route.Chat(session.id), session = session) }
         persistSession(session)
         refreshSessions()
+        val ctx = buildJsonObject { put("sessionId", session.id); put("title", session.title) }.toString()
+        viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionCreate", ctx) }
     }
 
     fun openSession(id: String) {
@@ -674,6 +1107,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (st.session?.id == id) st.copy(session = null, route = Route.Tabs(Tab.CHATS)) else st
             }
             refreshSessions()
+            val ctx = buildJsonObject { put("sessionId", id) }.toString()
+            withContext(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionDelete", ctx) }
             toast("会话已删除")
         }
     }
@@ -979,6 +1414,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val updated = session.copy(title = title, messages = session.messages + userMsg, updatedAt = now)
         _state.update { it.copy(session = updated) }
+        val userHookCtx = buildJsonObject {
+            put("sessionId", updated.id)
+            put("messageId", userMsg.id)
+            put("text", textTrim)
+        }.toString()
+        viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onUserMessage", userHookCtx) }
         startGeneration(updated, provider, model, key, useSearch)
         if (isDefaultTitle && st.settings.aiGenerateTitle) {
             val seedTitle = title
@@ -1166,12 +1607,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     put("messageCount", sessionBefore.messages.size)
                     put("systemPrompt", systemPrompt)
                 }.toString()
-                val pluginPromptAppend = withContext(Dispatchers.IO) { pluginManager.collectBeforeRequest(hookCtx) }
+                val pluginHook = withContext(Dispatchers.IO) { pluginManager.applyBeforeRequestHooks(hookCtx) }
+                val promptBase = pluginHook.systemPromptOverride?.takeIf { it.isNotBlank() } ?: systemPrompt
                 val effectiveSystemPrompt = when {
-                    pluginPromptAppend.isBlank() -> systemPrompt
-                    systemPrompt.isBlank() -> pluginPromptAppend
-                    else -> systemPrompt + "\n\n" + pluginPromptAppend
+                    pluginHook.systemPromptAppend.isBlank() -> promptBase
+                    promptBase.isBlank() -> pluginHook.systemPromptAppend
+                    else -> promptBase + "\n\n" + pluginHook.systemPromptAppend
                 }
+                // beforeRequest 也可返回 params 对象合并进模型参数（仅本次提问生效，不改设置）
+                val requestModel = pluginHook.paramsOverrideJson?.let { p ->
+                    runCatching { model.copy(params = mergeModelParams(model.params, p)) }.getOrDefault(model)
+                } ?: model
                 // 轮数在整个会话内累计：每条助手消息对应一次模型调用，素材编号因此在本会话内唯一
                 var round = sessionBefore.messages.count { it.role == Role.ASSISTANT }
                 var toolRound = 0
@@ -1249,14 +1695,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val historyForRequest = withAssistant.messages.dropLast(1)
                     var calls: List<ToolCall> = emptyList()
                     var failed = false
+                    val protocolAdapter = if (provider.pluginProtocolId.isNotBlank()) pluginManager.protocolAdapterFor(provider) else null
+                    if (provider.pluginProtocolId.isNotBlank() && protocolAdapter == null) {
+                        updateAssistant(sessionBefore.id, assistant.id) { m ->
+                            m.copy(error = "插件自定义协议「${provider.pluginProtocolId}」不可用：插件已停用、未授予 providers 权限，或该协议/提供商在权限矩阵中被关闭")
+                        }
+                        break
+                    }
                     ApiClient.streamChat(
                         ChatRequest(
                             provider = provider,
-                            model = model,
+                            model = requestModel,
                             apiKey = key,
                             systemPrompt = roundSystemPrompt,
                             history = historyForRequest,
                             tools = tools,
+                            customProtocol = protocolAdapter,
                         ),
                     ) { call -> activeCall = call }.collect { ev ->
                         when (ev) {
@@ -1344,11 +1798,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             m.copy(toolRuns = m.toolRuns.filterNot { it.id == callId } + pending)
                         }
                         maybeAutoSave()
+                        // 插件 beforeTool 钩子：可改写工具参数，或 skip=true 直接替换结果（可拦截/覆盖内置工具）
+                        val beforeHook = withContext(Dispatchers.IO) {
+                            runCatching { pluginManager.applyBeforeToolHooks(c.name, c.arguments) }
+                                .getOrElse { BeforeToolHookResult(argumentsJson = c.arguments) }
+                        }
+                        val effectiveArgs = beforeHook.argumentsJson ?: c.arguments
+                        val effectiveCall = if (effectiveArgs != c.arguments) c.copy(arguments = effectiveArgs) else c
                         // run_js 内通过 SDK 调用的工具也会生成子运行；先即时写入消息，便于后续工具找到新素材
                         val extraRuns = ArrayList<ToolRun>()
-                        val rawRun = executeTool(c, callId, model, sessionSettings, toolState, extraRuns) { sub ->
-                            updateAssistant(sessionBefore.id, assistant.id) { m ->
-                                if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
+                        val rawRun = if (beforeHook.skip) {
+                            ToolRun(
+                                id = callId,
+                                name = c.name,
+                                arguments = effectiveArgs,
+                                status = "done",
+                                resultText = beforeHook.result ?: "",
+                            )
+                        } else {
+                            executeTool(effectiveCall, callId, model, sessionSettings, toolState, extraRuns) { sub ->
+                                updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                    if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
+                                }
                             }
                         }
                         // 插件 afterTool 钩子：在工具结果送回模型前按顺序改写文本
@@ -1374,6 +1845,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (toolState.reply != null && (c.name == Tooling.REPLY || c.name == Tooling.RUN_JS)) {
                             // reply（包括在 run_js 内通过 aict.reply() 调用）之后立即结束 agent 循环：直接把草稿作为正式答复
                             updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = toolState.reply.orEmpty()) }
+                            val replyCtx = buildJsonObject {
+                                put("sessionId", sessionBefore.id)
+                                put("content", toolState.reply.orEmpty())
+                            }.toString()
+                            withContext(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onReply", replyCtx) }
                             published = true
                             break
                         }
@@ -2017,13 +2493,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         key: String,
         transcript: String,
     ): Result<String> {
-        if (key.isBlank()) return Result.failure(IllegalStateException("请先配置模型 API Key"))
         if (transcript.isBlank()) return Result.failure(IllegalStateException("当前会话还没有可总结的消息"))
+        // 插件 generateTitle 钩子可完全接管标题生成（不需要 API Key）
+        pluginManager.generateTitleWithPlugins(transcript, null)?.let { return Result.success(it) }
+        if (key.isBlank()) return Result.failure(IllegalStateException("请先配置模型 API Key"))
         return runCatching {
+            val protocolAdapter = if (provider.pluginProtocolId.isNotBlank()) pluginManager.protocolAdapterFor(provider) else null
             val req = ChatRequest(
                 provider = provider,
                 model = model,
                 apiKey = key,
+                customProtocol = protocolAdapter,
                 systemPrompt = "你是会话标题生成器。根据对话内容生成一个简洁的中文标题，概括主题，不超过 16 个汉字；只输出标题本身，不要引号、书名号、编号、标点或任何解释。",
                 history = listOf(
                     ChatMessage(
@@ -2053,12 +2533,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val session = _state.value.session?.takeIf { it.id == sessionId }
             ?: withContext(Dispatchers.IO) { runCatching { repo.loadSession(sessionId) }.getOrNull() }
             ?: return Result.failure(IllegalStateException("会话不存在"))
+        val transcript = sessionTranscript(session)
+        pluginManager.generateTitleWithPlugins(transcript, sessionId)?.let { return Result.success(it) }
         val st = _state.value
         val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
             ?: return Result.failure(IllegalStateException("请先选择模型"))
         val key = apiKey(pair.first.id)
         if (key.isBlank()) return Result.failure(IllegalStateException("请先为「${pair.first.name}」设置 API Key"))
-        return requestTitle(pair.first, pair.second, key, sessionTranscript(session))
+        return requestTitle(pair.first, pair.second, key, transcript)
     }
 
     private suspend fun applyTitleIfCurrent(sessionId: String, expectedOld: String, newTitle: String) {

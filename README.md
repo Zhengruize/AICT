@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.1.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.2.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -113,6 +113,15 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **宿主能力**：`ctx.http` 同步 HTTP（仅限 `networkDomains` 精确域名或 `*.domain` 白名单；返回 `{ok,status,body,headers}` / `{ok:false,error}`）、`ctx.storage` 插件私有键值存储、`ctx.log`、`ctx.notify`
   - **HTML 面板**：面板 HTML 在应用内 WebView 打开，通过 `window.AictPanel`（getConfig / storage / call / log / notify）与插件交互；WebView 禁止直接联网与外跳，网络必须经 `AictPanel.call → 插件处理器 → ctx.http` 白名单
 - **DEX 插件（实验，高风险）**：`DexClassLoader` 加载 `classes.dex`，入口类实现 `:plugin-sdk` 模块的 `AictDexPlugin`（`onRegister(DexPluginHost)` + `onInvoke(type, id, payloadJson)` + `onUnload`），可注册工具 / 提供商 / 钩子并使用配置、存储、HTTP 白名单与日志；在应用进程内运行，无沙箱隔离与超时保护（仅有调用超时），只应安装可信来源
+- **V3.2 全权限与全组件开放**：
+  - **权限矩阵**：设置 → 插件 → 权限与功能管理（一个界面按插件逐项开关）——13 个权限（network / filesystem / java / tools / providers / hooks / sessions / settings / search / ui / storage / core / dex）+ 每个工具 / 钩子 / 面板 / 提供商预设 / 自定义协议 / 界面动作 / 主题预设的独立开关；关闭立即生效，可恢复清单默认；显式开关优先于清单默认，未声明的权限也可手动授予
+  - **JS Java 互操作**：清单声明 `"*"` 或 `java` 且权限开启后，移除 Rhino ClassShutter/WrapFactory 限制，脚本可直接使用 `java.*`、`Packages`，并注入 `__aict_android_context` / `__aict_app` / `__aict_plugin_manager`；关闭即回到沙箱
+  - **宿主 API**：`Aict.host(method, args)`（DEX 为 `host.call(method, argsJson)`）统一提供 `app.info`、`settings.get/update`、`providers.*`（含 API Key）、`search.*`、`sessions.*`（读/建/改/删完整会话）、`tools.list/call`（调用任意内置与插件工具）、`files.*`（文本/Base64 读写、追加、列表、stat、删除、mkdirs，相对路径落在插件私有目录）、`ui.notify/setThemeColor`；JS `ctx` 同时暴露这些命名空间
+  - **网络/文件全面开放**：授予 network 且 `networkDomains` 为空或 `*` 时无域名限制；`filesystem` 权限可读写绝对路径；关闭权限即拒绝
+  - **自定义协议适配器**：`Aict.registerProtocol({id,name,buildRequest,onEvent,onResponse})` + 提供商 `protocol:"plugin:<id>"`，宿主负责 OkHttp 发包与 SSE 逐行回调，插件解析任意厂商协议为 text / reasoning / usage / toolCalls / done / error 事件；支持跨事件 state 与工具调用
+  - **钩子/核心覆盖**：`beforeRequest` 支持追加或完全替换系统提示词并合并模型 `params`；新增 `beforeTool`（改写参数或 `skip:true` 直接替换结果，可拦截/替换任意内置工具）、`generateTitle`（无需 API Key 接管标题生成）；事件钩子 `onUserMessage` / `onReply` / `onSessionCreate` / `onSessionDelete`
+  - **界面扩展**：`Aict.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`Aict.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
+  - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
 - **内置示例插件**（插件页一键安装，源码见 `docs/sample-plugins/src/`）：文字工具箱（2 个工具 + 2 个钩子 + 配置 + HTML 面板）、提供商预设示例、DEX 示例（`shout` 工具 + `beforeRequest` 钩子，构建产物 `classes.dex`）
 
@@ -166,7 +175,7 @@ AIChatTerminal/
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
 ├── docs/PLUGINS.md              插件开发文档；docs/sample-plugins/ 示例源码与 zip
-├── app/src/test/                67 个测试
+├── app/src/test/                74 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -186,7 +195,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（67 个）
+### 测试（74 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -207,6 +216,7 @@ AIChatTerminal/
 | `PluginToolingTest` | 3 | 插件工具在「两者 / 仅 JS / 仅一般」三种调用方式下的直接下发与 SDK 集合、`aict.call` 提示词 |
 | `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 一键安装内置示例文字工具箱 zip → 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
 | `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装示例插件 → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
+| `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（13 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
 
 ---
 
@@ -225,8 +235,9 @@ AIChatTerminal/
 - 「分支」是独立的新会话，不会改动原会话。
 - 回复文本选择使用 Compose `SelectionContainer`，工具栏文案跟随系统语言。
 - 会话列表 token 统计只统计接口返回 usage 的回复。
-- 插件提供商预设只支持应用内置的三种协议（OpenAI Chat / Responses / Anthropic）；自定义协议适配不在 V3.1 范围内。JS 插件每次调用都会在全新 Rhino 沙箱中重新执行入口脚本，不保留跨调用 JS 内存，状态请用 `ctx.storage` 或外部服务。DEX 插件实验性支持，不支持 `.so` 原生库与 Android 资源系统，且无沙箱隔离，只应安装可信包。
-- 插件权限确认与网络域名白名单是约束与提示，不是对抗恶意 JS/DEX 的强沙箱；不要安装来源不明的插件。
+- 插件声明 `"*"` 或开启 `java` 权限时，JS 拥有与应用同等的 Java/Android 能力（可读写应用私有数据、任意文件、网络与 UI），等同任意代码执行；只安装可信插件。其他权限/功能开关是明确的授权边界，关闭后相关宿主能力会立即拒绝。
+- 插件提供商预设除内置三种协议外，可用 `plugin:<协议id>` 使用插件自定义协议适配器。JS 插件每次调用都会重新执行入口脚本，不保留跨调用 JS 内存，状态请用 `ctx.storage` / `state` / 外部服务。DEX 插件不支持 `.so` 原生库与 Android 资源系统，在应用进程内运行无沙箱隔离。
+- `tools.call` 供插件调用的内置工具使用临时草稿/素材状态，不会写回当前会话；真正改变对话请通过 `sessions.update` 或让模型正常调用工具。
 
 ---
 

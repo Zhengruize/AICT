@@ -57,6 +57,8 @@ class PluginManagerTest {
         version: String = "1.0.0",
         settings: String = """[{"key":"prefix","label":"前缀","type":"text","default":"PRE"},{"key":"num","label":"次数","type":"number","default":"3"},{"key":"flag","label":"开关","type":"switch","default":"true"}]""",
         panels: String = """[{"id":"main","title":"测试面板","entry":"ui/index.html"}]""",
+        permissions: String = """["tools","providers","hooks","ui","storage","network"]""",
+        networkDomains: String = "[]",
         extraFiles: Map<String, String> = emptyMap(),
         main: String = SAMPLE_MAIN,
     ): ByteArray {
@@ -71,8 +73,8 @@ class PluginManagerTest {
               "description": "test plugin",
               "runtime": "js",
               "entry": "main.js",
-              "permissions": ["tools", "providers", "hooks", "ui", "storage"],
-              "networkDomains": [],
+              "permissions": $permissions,
+              "networkDomains": $networkDomains,
               "settings": $settings,
               "panels": $panels
             }
@@ -209,11 +211,20 @@ Aict.registerProvider({
 
     @Test
     fun networkWhitelistBlocksUndeclaredHost() {
-        val info = manager.installFromBytes(jsPlugin()).getOrThrow()
+        val info = manager.installFromBytes(
+            jsPlugin(id = "com.aict.test.whitelist", networkDomains = """["allowed.example.com"]"""),
+        ).getOrThrow()
         val proxy = info.tools.first { it.id == "proxy" }.exposedName
         val out = manager.executeTool(proxy, """{"url":"https://evil.example.com/x"}""").getOrThrow()
         assertTrue(out, out.contains("不在插件声明的 networkDomains"))
         assertTrue(out.contains("\"ok\":false"))
+        // 未声明 network 权限时直接拒绝（即使是白名单域名或任意域名）
+        val denied = manager.installFromBytes(
+            jsPlugin(id = "com.aict.test.nonet", permissions = """["tools"]"""),
+        ).getOrThrow()
+        val proxy2 = denied.tools.first { it.id == "proxy" }.exposedName
+        val out2 = manager.executeTool(proxy2, """{"url":"https://allowed.example.com/x"}""").getOrThrow()
+        assertTrue(out2, out2.contains("未授予 network 权限"))
     }
 
     @Test

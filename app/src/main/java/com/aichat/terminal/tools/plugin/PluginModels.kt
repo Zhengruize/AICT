@@ -48,11 +48,25 @@ data class PluginPanelDecl(
 )
 
 @Serializable
+data class PluginGrants(
+    /** 权限 key -> 是否授予；未出现的 key 采用清单默认值（manifest permissions / "*" / 旧规则） */
+    val permissions: Map<String, Boolean> = emptyMap(),
+    val disabledTools: List<String> = emptyList(),
+    val disabledHooks: List<String> = emptyList(),
+    val disabledPanels: List<String> = emptyList(),
+    val disabledProviders: List<String> = emptyList(),
+    val disabledProtocols: List<String> = emptyList(),
+    val disabledActions: List<String> = emptyList(),
+    val disabledThemes: List<String> = emptyList(),
+)
+
+@Serializable
 data class InstalledPluginState(
     val id: String,
     val enabled: Boolean = true,
     val config: Map<String, String> = emptyMap(),
     val installedAt: Long = 0L,
+    val grants: PluginGrants = PluginGrants(),
 )
 
 @Serializable
@@ -96,6 +110,32 @@ data class PluginProviderPreset(
     val models: List<PluginProviderModelPreset> = emptyList(),
 )
 
+@Serializable
+data class PluginProtocolPreset(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class PluginActionPreset(
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    /** chat：聊天输入栏动作按钮；settings：插件详情 / 设置动作；默认 settings */
+    val placement: String = "settings",
+)
+
+@Serializable
+data class PluginThemePreset(
+    val id: String = "",
+    val name: String = "",
+    /** #RRGGBB，用于设置 customColor 主色 */
+    val primary: String = "",
+    val secondary: String = "",
+    val background: String = "",
+)
+
 /** 运行时发现的一个工具（元数据 + 可调用入口）。 */
 data class PluginToolInfo(
     val id: String,
@@ -118,13 +158,57 @@ data class PluginInfo(
     val config: Map<String, String>,
     val installedAt: Long,
     val dirPath: String,
+    val grants: PluginGrants = PluginGrants(),
     val tools: List<PluginToolInfo> = emptyList(),
     val providers: List<ProviderConfig> = emptyList(),
     val hooks: List<PluginHookInfo> = emptyList(),
+    val protocols: List<PluginProtocolPreset> = emptyList(),
+    val actions: List<PluginActionPreset> = emptyList(),
+    val themes: List<PluginThemePreset> = emptyList(),
     val error: String? = null,
     val logs: List<String> = emptyList(),
 ) {
     val id: String get() = manifest.id
+}
+
+/** 权限矩阵中的全部权限 key（顺序即界面顺序）。 */
+val PLUGIN_PERMISSION_KEYS: List<String> = listOf(
+    "network", "filesystem", "java", "tools", "providers", "hooks",
+    "sessions", "settings", "search", "ui", "storage", "core", "dex",
+)
+
+fun pluginPermissionTitle(key: String): String = when (key) {
+    "network" -> "网络"
+    "filesystem" -> "文件系统"
+    "java" -> "Java 互操作"
+    "tools" -> "工具"
+    "providers" -> "提供商与协议"
+    "hooks" -> "工作流钩子"
+    "sessions" -> "会话读写"
+    "settings" -> "设置读写"
+    "search" -> "搜索服务管理"
+    "ui" -> "界面扩展"
+    "storage" -> "插件私有存储"
+    "core" -> "核心功能覆盖"
+    "dex" -> "DEX 原生代码"
+    else -> key
+}
+
+fun pluginPermissionDesc(key: String): String = when (key) {
+    "network" -> "通过 ctx.http 访问网络（manifest 未写 networkDomains 或写 * 时无任何域名限制）"
+    "filesystem" -> "通过 ctx.files 读写文件（相对路径在插件私有目录，绝对路径可访问应用有权访问的任意文件）"
+    "java" -> "允许 JS 直接访问 Java/Android 类与宿主对象（Rhino Java 互操作，等同任意代码执行）"
+    "tools" -> "注册工具并允许模型 / run_js 调用插件工具；也允许使用 tools.call 能力"
+    "providers" -> "注册提供商预设、执行自定义协议、读写提供商与 API Key"
+    "hooks" -> "执行 beforeRequest / beforeTool / afterTool / generateTitle 等钩子"
+    "sessions" -> "列出、读取、创建、修改、删除会话与消息"
+    "settings" -> "读取与修改应用设置（主题、默认模型、提示词等）"
+    "search" -> "读写搜索服务配置与 Key、调用搜索"
+    "ui" -> "HTML 面板、聊天/设置动作按钮、主题扩展"
+    "storage" -> "读写插件私有键值存储（ctx.storage）"
+    "core" -> "覆盖核心行为（标题生成、Markdown 文本钩子等）"
+    "dex" -> "加载并运行 DEX 原生代码（关闭后 DEX 插件停用）"
+    else -> key
 }
 
 /** 待确认安装的插件包（UI 显示权限确认对话框期间暂存）。 */
@@ -142,7 +226,70 @@ fun pluginPermissionLabel(raw: String): String {
         "tools" -> "注册工具供模型调用$suffix"
         "providers" -> "注册模型提供商预设$suffix"
         "hooks", "workflow" -> "在请求前 / 工具后注入工作流钩子$suffix"
+        "sessions" -> "读写会话与消息$suffix"
+        "settings" -> "读取与修改应用设置$suffix"
+        "search" -> "管理搜索服务$suffix"
+        "core" -> "覆盖核心行为$suffix"
+        "filesystem", "files" -> "读写文件$suffix"
+        "java" -> "直接访问 Java / Android 类与宿主对象（极高风险）$suffix"
+        "*" -> "请求全部权限（网络、文件、Java、界面、会话、设置、核心扩展等）$suffix"
         "dex" -> "以原生 DEX 代码在应用进程内运行（高风险）$suffix"
         else -> raw
     }
 }
+
+/** 清单是否声明了通配权限 "*"（默认授予全部权限）。 */
+fun PluginManifest.requestsAllPermissions(): Boolean =
+    permissions.any { it.trim() == "*" || it.trim().lowercase() == "*" }
+
+/** 某权限在未显式覆盖（权限矩阵）时的默认授予值。 */
+fun PluginManifest.defaultPermissionGranted(key: String): Boolean {
+    val k = key.trim().lowercase()
+    if (requestsAllPermissions()) return true
+    val declared = permissions.map { it.trim().lowercase() }.toSet()
+    return when (k) {
+        "storage" -> true
+        "network" -> "network" in declared || "http" in declared || networkDomains.isNotEmpty()
+        "filesystem" -> "filesystem" in declared || "files" in declared
+        "java" -> "java" in declared
+        "tools" -> "tools" in declared || "tool" in declared
+        "providers" -> "providers" in declared || "provider" in declared
+        "hooks" -> "hooks" in declared || "workflow" in declared
+        "sessions" -> "sessions" in declared || "session" in declared
+        "settings" -> "settings" in declared
+        "search" -> "search" in declared
+        "ui" -> "ui" in declared || panels.isNotEmpty()
+        "core" -> "core" in declared
+        "dex" -> runtime.trim().lowercase() == "dex"
+        else -> k in declared
+    }
+}
+
+/** 结合权限矩阵覆盖后的最终授权结果：显式开关优先于清单默认值。 */
+fun PluginInfo.permissionGranted(key: String): Boolean {
+    if (!enabled) return false
+    return grants.permissions[key] ?: manifest.defaultPermissionGranted(key)
+}
+
+/** 权限矩阵中某个功能项（工具/钩子/面板/提供商/协议/动作/主题）是否启用。 */
+fun PluginInfo.featureEnabled(kind: String, id: String): Boolean {
+    val disabled = when (kind) {
+        "tool" -> grants.disabledTools
+        "hook" -> grants.disabledHooks
+        "panel" -> grants.disabledPanels
+        "provider" -> grants.disabledProviders
+        "protocol" -> grants.disabledProtocols
+        "action" -> grants.disabledActions
+        "theme" -> grants.disabledThemes
+        else -> emptyList()
+    }
+    return id !in disabled
+}
+
+/** 聊天输入栏动作引用（界面直接由 state.plugins 派生）。 */
+data class PluginActionRef(
+    val pluginId: String,
+    val pluginName: String,
+    val action: PluginActionPreset,
+)
+

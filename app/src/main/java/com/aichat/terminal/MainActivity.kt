@@ -44,6 +44,7 @@ import com.aichat.terminal.ui.screens.ChatsScreen
 import com.aichat.terminal.ui.screens.PluginDetailScreen
 import com.aichat.terminal.ui.screens.PluginDocsScreen
 import com.aichat.terminal.ui.screens.PluginPanelScreen
+import com.aichat.terminal.ui.screens.PluginPermissionsScreen
 import com.aichat.terminal.ui.screens.PluginsScreen
 import com.aichat.terminal.ui.screens.ProviderEditScreen
 import com.aichat.terminal.ui.screens.ProvidersScreen
@@ -120,6 +121,7 @@ fun AppRoot(vm: AppViewModel, state: AppUiState) {
         is Route.PluginDetail -> PluginDetailScreen(vm, state, route.pluginId, snackbarHostState)
         is Route.PluginPanel -> PluginPanelScreen(vm, state, route.pluginId, route.panelId, snackbarHostState)
         is Route.PluginDocs -> PluginDocsScreen(vm, snackbarHostState)
+        is Route.PluginPermissions -> PluginPermissionsScreen(vm, state, snackbarHostState)
     }
 }
 

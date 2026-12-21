@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,8 +76,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import com.aichat.terminal.AppUiState
 import com.aichat.terminal.AppViewModel
 import com.aichat.terminal.tools.plugin.PendingPluginInstall
+import com.aichat.terminal.tools.plugin.PLUGIN_PERMISSION_KEYS
 import com.aichat.terminal.tools.plugin.PluginInfo
+import com.aichat.terminal.tools.plugin.featureEnabled
+import com.aichat.terminal.tools.plugin.permissionGranted
+import com.aichat.terminal.tools.plugin.pluginPermissionDesc
 import com.aichat.terminal.tools.plugin.pluginPermissionLabel
+import com.aichat.terminal.tools.plugin.pluginPermissionTitle
 import com.aichat.terminal.ui.components.MarkdownText
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,6 +133,14 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
                         Spacer(Modifier.width(6.dp))
                         Text("开发文档")
                     }
+                }
+                OutlinedButton(
+                    onClick = { vm.openPluginPermissions() },
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("权限与功能管理（按插件逐项开关）")
                 }
                 Text(
                     "插件是一个 zip 包（plugin.json + JS 或 classes.dex + 可选 HTML 面板）。安装前会展示它声明的权限；JS 插件运行在受限沙箱中，DEX 插件在应用进程内运行、风险较高。",
@@ -267,6 +283,9 @@ private fun PluginSummaryCard(info: PluginInfo, vm: AppViewModel) {
                 if (info.providers.isNotEmpty()) add("${info.providers.size} 个提供商预设")
                 if (info.hooks.isNotEmpty()) add("${info.hooks.size} 个工作流钩子")
                 if (m.panels.isNotEmpty()) add("${m.panels.size} 个面板")
+                if (info.protocols.isNotEmpty()) add("${info.protocols.size} 个自定义协议")
+                if (info.actions.isNotEmpty()) add("${info.actions.size} 个动作")
+                if (info.themes.isNotEmpty()) add("${info.themes.size} 个主题")
                 if (m.settings.isNotEmpty()) add("${m.settings.size} 项配置")
             }.joinToString(" · ")
             if (summary.isNotEmpty()) {
@@ -451,13 +470,21 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                 }
             }
 
-            PluginSectionCard("权限与网络") {
+            PluginSectionCard("权限与功能") {
                 if (m.permissions.isEmpty()) {
-                    Text("未声明权限。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("清单未声明权限；当前生效权限：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    m.permissions.forEach { p ->
-                        Text("• ${pluginPermissionLabel(p)}", style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text(
+                        "清单声明：${m.permissions.joinToString("、") { pluginPermissionLabel(it) }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val granted = PLUGIN_PERMISSION_KEYS.filter { info.permissionGranted(it) }.map { pluginPermissionTitle(it) }
+                val denied = PLUGIN_PERMISSION_KEYS.filterNot { info.permissionGranted(it) }.map { pluginPermissionTitle(it) }
+                Text("已授予：${granted.joinToString("、").ifBlank { "无" }}", style = MaterialTheme.typography.bodySmall)
+                if (denied.isNotEmpty()) {
+                    Text("已关闭：${denied.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 if (m.networkDomains.isNotEmpty()) {
                     Text(
@@ -466,6 +493,10 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                OutlinedButton(
+                    onClick = { vm.openPluginPermissions() },
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                ) { Text("逐项开关权限与功能") }
             }
 
             if (m.settings.isNotEmpty()) {
@@ -495,6 +526,67 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+
+            if (info.protocols.isNotEmpty()) {
+                PluginSectionCard("自定义协议") {
+                    info.protocols.forEach { proto ->
+                        val on = info.permissionGranted("providers") && info.featureEnabled("protocol", proto.id)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${proto.name}（${proto.id}）${if (on) "" else " · 已关闭"}", style = MaterialTheme.typography.titleSmall)
+                            if (proto.description.isNotBlank()) {
+                                Text(proto.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val detailActions = info.actions
+            if (detailActions.isNotEmpty()) {
+                PluginSectionCard("插件动作") {
+                    detailActions.forEach { action ->
+                        val on = info.permissionGranted("ui") && info.featureEnabled("action", action.id)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    action.title + (if (action.placement == "chat") "（聊天栏）" else "") + if (on) "" else "（已关闭）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                if (action.description.isNotBlank()) {
+                                    Text(action.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            TextButton(onClick = { vm.runPluginAction(pluginId, action.id) }, enabled = on) { Text("运行") }
+                        }
+                    }
+                }
+            }
+
+            if (info.themes.isNotEmpty()) {
+                PluginSectionCard("主题预设") {
+                    info.themes.forEach { theme ->
+                        val on = info.permissionGranted("ui") && info.featureEnabled("theme", theme.id)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val swatch = runCatching {
+                                Color(0xFF000000L or theme.primary.removePrefix("#").toLong(16))
+                            }.getOrNull()
+                            if (swatch != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = swatch,
+                                    modifier = Modifier.size(28.dp),
+                                ) {}
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(theme.name + if (on) "" else "（已关闭）", style = MaterialTheme.typography.titleSmall)
+                                Text(theme.primary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { vm.applyPluginTheme(theme.primary) }, enabled = on) { Text("应用为主色") }
                         }
                     }
                 }
@@ -787,6 +879,169 @@ fun PluginDocsScreen(vm: AppViewModel, snackbarHostState: SnackbarHostState) {
         ) {
             SelectionContainer {
                 MarkdownText(docs)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PluginPermissionsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarHostState) {
+    BackHandler { vm.back() }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("插件权限与功能", style = MaterialTheme.typography.titleLarge) },
+                navigationIcon = {
+                    IconButton(onClick = { vm.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "按插件逐项开关权限与功能：标签高亮表示已开启，点击切换。关闭某项后相关调用会立即返回“未授权/已关闭”。未在清单中声明的权限默认关闭，也可以在这里手动授予；修改 java / dex 等权限会重新加载插件运行时。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.plugins.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("尚未安装插件。", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            state.plugins.forEach { info ->
+                PluginPermissionMatrixCard(vm, info)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PluginPermissionMatrixCard(vm: AppViewModel, info: PluginInfo) {
+    var showHelp by remember(info.id) { mutableStateOf(false) }
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${info.manifest.name}  v${info.manifest.version}", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${info.id} · ${if (info.manifest.runtime == "dex") "DEX" else "JS"}${if (info.error != null) " · 加载失败：${info.error}" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (info.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = info.enabled, onCheckedChange = { vm.setPluginEnabled(info.id, it) })
+            }
+            if (!info.enabled) {
+                Text("插件已停用；下方开关仍可预先配置，启用后生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Text("权限", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PLUGIN_PERMISSION_KEYS.forEach { key ->
+                    val on = info.permissionGranted(key)
+                    FilterChip(
+                        selected = on,
+                        onClick = { vm.setPluginPermission(info.id, key, !on) },
+                        label = { Text(pluginPermissionTitle(key)) },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showHelp = !showHelp }) { Text(if (showHelp) "收起权限说明" else "查看权限说明") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { vm.resetPluginGrants(info.id) }) { Text("恢复清单默认") }
+            }
+            if (showHelp) {
+                PLUGIN_PERMISSION_KEYS.forEach { key ->
+                    Text(
+                        "• ${pluginPermissionTitle(key)}：${pluginPermissionDesc(key)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Text("功能开关", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            val anyFeature = info.tools.isNotEmpty() || info.hooks.isNotEmpty() || info.manifest.panels.isNotEmpty() ||
+                info.providers.isNotEmpty() || info.protocols.isNotEmpty() || info.actions.isNotEmpty() || info.themes.isNotEmpty()
+            if (!anyFeature) {
+                Text("该插件没有注册可单独开关的工具/钩子/面板/提供商/协议/动作/主题。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (info.tools.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "tool", "工具", info.tools.map { it.id to it.title })
+            }
+            if (info.hooks.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "hook", "工作流钩子", info.hooks.map { it.name to it.name })
+            }
+            if (info.manifest.panels.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "panel", "面板", info.manifest.panels.map { it.id to it.title })
+            }
+            if (info.providers.isNotEmpty()) {
+                val prefix = "plugin_" + com.aichat.terminal.tools.plugin.PluginManager.sanitizeName(info.id) + "_"
+                FeatureChipGroup(vm, info, "provider", "提供商预设", info.providers.map { it.id.removePrefix(prefix) to it.name })
+            }
+            if (info.protocols.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "protocol", "自定义协议", info.protocols.map { it.id to it.name })
+            }
+            if (info.actions.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "action", "界面动作", info.actions.map { it.id to it.title })
+            }
+            if (info.themes.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "theme", "主题预设", info.themes.map { it.id to it.name })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeatureChipGroup(
+    vm: AppViewModel,
+    info: PluginInfo,
+    kind: String,
+    title: String,
+    items: List<Pair<String, String>>,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items.forEach { (id, label) ->
+                val on = info.featureEnabled(kind, id)
+                FilterChip(
+                    selected = on,
+                    onClick = { vm.setPluginFeatureEnabled(info.id, kind, id, !on) },
+                    label = { Text(label) },
+                )
             }
         }
     }

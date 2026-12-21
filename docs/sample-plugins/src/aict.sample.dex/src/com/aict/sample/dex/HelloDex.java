@@ -6,7 +6,7 @@ import com.aichat.terminal.plugin.sdk.DexPluginHost;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** AICT DEX 示例插件：shout 工具 + beforeRequest 提示词钩子。 */
+/** AICT DEX 示例插件：shout 工具、beforeRequest 钩子、界面动作、主题与 host.call 全权限接口。 */
 public class HelloDex implements AictDexPlugin {
     private DexPluginHost host;
 
@@ -16,7 +16,9 @@ public class HelloDex implements AictDexPlugin {
         host.registerTool("{\"id\":\"shout\",\"title\":\"DEX 大写\",\"description\":\"把输入文本转成大写（示例 DEX 工具）\","
             + "\"parameters\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"要转换的文本\"}},\"required\":[\"text\"]}}");
         host.registerHook("beforeRequest");
-        host.log("HelloDex 已注册 shout 工具与 beforeRequest 钩子");
+        host.registerAction("{\"id\":\"dex_info\",\"title\":\"读取应用信息\",\"description\":\"通过 host.call(\\\"app.info\\\") 读取版本与目录\",\"placement\":\"settings\"}");
+        host.registerTheme("{\"id\":\"dex_blue\",\"name\":\"DEX 钴蓝\",\"primary\":\"#3F51B5\"}");
+        host.log("HelloDex 已注册 shout 工具、beforeRequest 钩子、动作与主题");
     }
 
     @Override
@@ -29,6 +31,10 @@ public class HelloDex implements AictDexPlugin {
         }
         if ("hook".equals(type) && "beforeRequest".equals(id)) {
             return "{\"systemPromptAppend\":\"[DEX示例] 回答请保持简洁。\"}";
+        }
+        if ("action".equals(type) && "dex_info".equals(id)) {
+            // host.call 与 JS 的 Aict.host 完全等价，返回 {"ok":true,"result":...} JSON
+            return host.call("app.info", "{}");
         }
         return null;
     }

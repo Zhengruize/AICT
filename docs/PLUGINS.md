@@ -4,7 +4,7 @@ AICT 支持用 **zip 插件包** 扩展应用功能：注册工具（模型可�
 
 | 运行时 | 说明 | 适用 |
 | --- | --- | --- |
-| `js`（推荐） | Rhino 解释模式沙箱执行 `main.js`，禁止访问 Java 类/文件；网络请求只能经宿主桥并受域名白名单限制 | 绝大多数插件：工具、提供商预设、钩子、面板 |
+| `js`（推荐） | Rhino 解释模式执行 `main.js`。默认禁止 Java 类访问，文件/网络/设置/会话等由权限矩阵逐项控制；声明 `"*"` 或 `java` 权限并开启后允许 Java/Android 完整互操作（等同任意代码执行） | 绝大多数插件：工具、提供商预设与自定义协议、钩子、面板、动作、主题 |
 | `dex`（实验/高风险） | `DexClassLoader` 加载 `classes.dex`，实现 `AictDexPlugin` 接口，在应用进程内以原生代码运行 | 需要 Java/Kotlin 原生性能或复杂逻辑的受信任插件 |
 
 > 插件在设置 → 插件 → 插件管理中导入。安装前会展示清单声明的权限并要求确认；DEX 插件有单独的红色高风险提示。
@@ -78,7 +78,7 @@ my-plugin.zip
 ## 3. 权限与信任模型
 
 - JS 脚本运行在 Rhino 沙箱：`ClassShutter` 拒绝所有 Java 类，`WrapFactory` 不暴露宿主对象，无文件/网络/Java 访问；只有宿主注入的 `Aict` API 可用。
-- `ctx.http` / `AictPanel.call → 插件 JS → ctx.http` 的请求必须通过 `networkDomains` 白名单；未声明则直接失败。
+- `ctx.http` / `AictPanel.call → 插件 JS → ctx.http` / `Aict.http` 的请求由 **network 权限** 与 `networkDomains` 共同控制：未授予 `network` 权限直接拒绝；已授予且 `networkDomains` 为空或包含 `"*"` 时无任何域名限制；`networkDomains` 非空且不含 `"*"` 时按白名单（精确域名或 `*.domain`）过滤。
 - 插件私有存储位于应用私有 SharedPreferences，按插件 id 隔离；卸载时清除。
 - HTML 面板在 WebView 中运行，应用层已禁止其直接联网（`blockNetworkLoads`），外部跳转也会被拦截；需要网络时必须经 `AictPanel.call` 调用插件处理器，再走 `ctx.http` 白名单。
 - **DEX 插件没有沙箱**：可访问应用进程内一切数据、绕过白名单、导致崩溃。只安装完全可信的 DEX 插件。
@@ -172,7 +172,7 @@ Aict.registerProvider({
 ```
 
 - 安装并启用后，插件提供商自动出现在「提供商」页，id 为 `plugin_<插件id>_<预设id>`，`pluginId` 字段标明来源；可像普通提供商一样编辑 Base URL / 模型 / 填 API Key（Key 同样加密保存）。
-- 支持的协议是应用内置的三种，**不能通过插件新增任意自定义接口协议**；如需适配自定义协议，请在「提供商」中编辑 Base URL / 模型参数，或继续关注后续扩展。
+- `protocol` 可以是内置的 `openai-chat` / `openai-responses` / `anthropic`，也可以是 **`plugin:<协议id>`** 使用插件通过 `Aict.registerProtocol` 注册的自定义协议（见 4.6 节）。
 - 可选模型字段：`vision`、`pdf`、`audio`、`video`、`reasoning`、`contextWindow`、`maxOutput`、`params`（原始参数 JSON 字符串，默认 `"{}"`）。
 - 禁用或卸载插件时，它注册的提供商会自动移除（API Key 仍保留在加密存储中，重新启用后继续可用）。
 
@@ -249,6 +249,66 @@ Aict.registerPanelHandler("stats", function (action, data, ctx) {
 - `AictPanel.call` 返回 JSON 信封字符串：`{"ok":true,"result":"..."}`（`result` 是处理器返回值字符串化后的文本，可能是 JSON 字符串）；处理器抛错或超时返回 `{"ok":false,"error":"..."}`。
 - 面板单次调用同样受约 25 秒超时限制。
 
+### 4.6 自定义协议适配器（`providers` 权限）
+
+`Aict.registerProtocol` 注册一个完整的模型协议适配器，之后用 `protocol: "plugin:<协议id>"` 的提供商预设即可像内置 OpenAI/Anthropic 协议一样参与正常对话、流式输出、工具调用与用量统计。
+
+```js
+Aict.registerProtocol({
+  id: "my-proto",
+  name: "我的自定义协议",
+  description: "任意厂商接口适配",
+  // ctx: { provider:{id,name,baseUrl,headers}, model:{id,name,params}, apiKey, systemPrompt,
+  //        history:[{role,content,attachments,toolCalls,toolRuns,reasoning,processText}], tools:[{name,description,parameters}] }
+  // 返回：{ url, method?, headers?, body?(字符串或对象), stream?(默认 true), state?(任意 JSON 初始状态) }
+  buildRequest: function (ctx, api) {
+    return {
+      url: "https://api.example.com/v1/chat/stream",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + ctx.apiKey },
+      body: JSON.stringify({
+        model: ctx.model.id,
+        question: ctx.history[ctx.history.length - 1].content
+      }),
+      stream: true,
+      state: { toolCalls: [] }        // 会原样传给后续 onEvent / onResponse，并跨事件保存
+    };
+  },
+  // SSE 每一条 data 触发一次；event 为 data 内容字符串，state 为上次返回的 state，api 为完整 ctx API
+  // 返回 { events: [...], state?: 新状态 }
+  onEvent: function (event, state, api) {
+    var obj = JSON.parse(event);
+    var events = [];
+    if (obj.text) events.push({ type: "text", delta: obj.text });
+    if (obj.reasoning) events.push({ type: "reasoning", delta: obj.reasoning });
+    if (obj.usage) events.push({ type: "usage", usage: obj.usage });
+    if (obj.tool_calls) events.push({ type: "toolCalls", calls: obj.tool_calls });
+    if (obj.done) events.push({ type: "done", finishReason: obj.finish_reason || "stop" });
+    if (obj.error) events.push({ type: "error", message: String(obj.error) });
+    return { events: events, state: state };
+  },
+  // 非流式（stream:false）时收到完整响应体后调用
+  onResponse: function (body, state, api) {
+    return { events: [{ type: "text", delta: body }, { type: "done" }], state: state };
+  }
+});
+```
+
+**事件格式**（`events` 数组元素）：
+
+| type | 字段 | 说明 |
+| --- | --- | --- |
+| `text` | `delta`（或 `text` / `content`） | 流式正文增量 |
+| `reasoning` / `thinking` | `delta`（或 `text`） | 思考内容增量 |
+| `usage` | `usage: {prompt_tokens,input_tokens,completion_tokens,output_tokens,total_tokens,reasoning_tokens,cached_tokens}` | Token 用量（可放在事件顶层或 `usage` 子对象） |
+| `toolCalls` / `tool_calls` / `tool_call` | `calls:[{id?,name,arguments}]` 或事件本身 `{name,arguments}` | 模型请求工具调用；`arguments` 可为 JSON 字符串或对象 |
+| `done` / `finish` | `finishReason` | 结束本次响应 |
+| `error` / `failure` | `message` | 返回错误（按失败展示） |
+
+- 适配器实现运行在当前插件运行时：JS 每次事件重新求值入口脚本并通过 `state` 保持跨事件状态；DEX 在 `onInvoke("protocol", "<id>/build|event|response", payload)` 中处理，返回同样的 JSON 字符串。
+- 请求由宿主 OkHttp 发出（`stream:true` 时宿主按 SSE `data:` 行解析并逐条调用 `onEvent`；非标准逐行响应的每个非空行也会作为事件传入）；响应非 2xx 直接显示 HTTP 错误。
+- 该能力受 `providers` 权限 + 提供商预设功能开关 + 对应协议功能开关三重控制；任意一项关闭，该提供商的对话请求会提示“插件自定义协议不可用”。
+
 ---
 
 ## 5. DEX 插件（`runtime: "dex"`，实验/高风险）
@@ -292,8 +352,15 @@ public interface DexPluginHost {
     String http(String requestJson);
     void log(String message);
     void notify(String message);
+    // V4 新增（默认方法，旧插件二进制兼容）
+    default String call(String method, String argsJson) { ... }
+    default void registerProtocol(String metaJson) { }
+    default void registerAction(String metaJson) { }
+    default void registerTheme(String metaJson) { }
 }
 ```
+
+`host.call(method, argsJson)` 与 JS 的 `Aict.host(method, args)` 完全等价（同样的方法名、参数与 `{"ok":true,"result":...}` 返回信封），因此 DEX 插件也能使用设置/会话/提供商/搜索/工具/文件/界面等全部宿主 API；`registerProtocol` / `registerAction` / `registerTheme` 对应 `Aict.registerProtocol` / `registerAction` / `registerTheme`，之后 `onInvoke("protocol","<协议id>/<action>",payload)`、`onInvoke("action",actionId,ctxJson)` 与 panel 一样被分发。
 
 ### 5.2 示例插件
 
@@ -444,6 +511,128 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 3.1.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 3.2.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
+
+
+---
+
+## 9. V4：全权限、全组件扩展接口与权限矩阵（3.2.0）
+
+### 9.1 权限清单与默认规则
+
+| 权限 key | 作用 | 未显式覆盖时的默认值 |
+| --- | --- | --- |
+| `network` | `ctx.http` / `Aict.host("http")` / 面板经插件请求网络；`networkDomains` 为空或含 `*` 时无域名限制 | 清单声明 `network`/`http` 或 `networkDomains` 非空 |
+| `filesystem` | `ctx.files` / `Aict.files` 读写任意文件（相对路径落在插件私有目录 `filesDir/plugin-files/<插件id>/`，绝对路径以应用进程权限访问） | 清单声明 `filesystem`/`files` |
+| `java` | JS 的 Rhino Java/Android 互操作：脚本可直接使用 `java.*`、`javax.*`、`Packages`、`new java.io.File(...)`，以及注入的 `__aict_android_context`（Android Context）、`__aict_app`（AppViewModel 实例）、`__aict_plugin_manager` | 清单声明 `java` |
+| `tools` | 注册工具并被模型 / `run_js` SDK 调用；使用 `tools.call` 调用任意内置/插件工具 | 清单声明 `tools`/`tool` |
+| `providers` | 注册提供商预设、执行自定义协议适配器、通过宿主 API 读写提供商与 API Key | 清单声明 `providers`/`provider` |
+| `hooks` | 执行所有钩子（beforeRequest / beforeTool / afterTool / generateTitle / 事件钩子） | 清单声明 `hooks`/`workflow` |
+| `sessions` | `sessions.*` 读取/创建/修改/删除会话与消息；`onUserMessage` / `onReply` 等事件 | 清单声明 `sessions`/`session` |
+| `settings` | `settings.get` / `settings.update` 读写全部应用设置（主题、自定义主色、默认模型与参数、提示词、搜索模式、AI 标题开关、工具轮次上限等） | 清单声明 `settings` |
+| `search` | `search.*` 读写搜索服务配置/Key、切换当前搜索服务 | 清单声明 `search` |
+| `ui` | HTML 面板、聊天栏/详情动作按钮、主题预设、`ui.notify` / `ui.setThemeColor` | 清单声明 `ui` 或含 panels |
+| `storage` | `ctx.storage` 私有键值存储（面板 `AictPanel.storage*` 同样受控） | 默认开启（兼容旧插件） |
+| `core` | 核心行为覆盖类扩展（generateTitle 钩子、beforeTool 替换内置工具等） | 清单声明 `core` |
+| `dex` | DEX 原生插件加载；关闭后 DEX 插件运行时不会加载 | `runtime=dex` 时默认开启 |
+
+- `plugin.json` 的 `permissions` 写 `"*"` 表示请求并默认授予全部权限。
+- 权限矩阵（`PluginGrants.permissions`）中显式 `true/false` 优先于清单默认值：**未声明的权限也可以由用户在权限矩阵中手动授予**；声明的权限也可以随时关闭。
+- 功能开关：`disabledTools / disabledHooks / disabledPanels / disabledProviders / disabledProtocols / disabledActions / disabledThemes`，在权限授予的基础上再逐项开关。
+- 关闭权限/功能立即生效：相关调用返回“未授予 X 权限 / 已在权限矩阵中关闭”；`java`、`dex` 权限变化会重新构建插件运行时。
+
+### 9.2 全开放 Java 互操作（`java` 权限）
+
+- 当 `java` 权限开启时，插件脚本运行在未安装 `ClassShutter`/受限 `WrapFactory` 的 Rhino 上下文中，并注入：
+  - `__aict_android_context`：Android `Context`（可访问 `filesDir`、`startActivity`、`getSystemService`、`SharedPreferences` 等）；
+  - `__aict_app`：`AppViewModel` 实例（可直接调用其公开方法、读取 `state` 等）；
+  - `__aict_plugin_manager`：`PluginManager` 实例。
+- 示例：
+  ```js
+  Aict.registerTool({
+    id: "java_demo", title: "Java 互操作", description: "演示直接用 Java 写文件",
+    parameters: { type: "object", properties: {} },
+    run: function (args, ctx) {
+      var f = new java.io.File(__aict_android_context.getFilesDir(), "from_js.txt");
+      var fw = new java.io.FileWriter(f);
+      fw.write("hello from java interop");
+      fw.close();
+      return f.getAbsolutePath() + " exists=" + f.exists();
+    }
+  });
+  ```
+- 该权限等同在应用进程内执行任意 Java 代码，风险最高；关闭后该脚本立即无法访问任何 Java 类。
+- 超时（指令计数）仍然生效，但阻塞式 Java 调用无法被强制中断。
+
+### 9.3 宿主 API（JS `Aict.host` / `ctx` 与 DEX `host.call` 通用）
+
+JS 中既可 `Aict.host(method, args)`，也可使用封装好的命名空间；DEX 调用 `host.call(method, argsJson)`，返回同样的 `{"ok":true,"result":...}` JSON 信封（失败 `{"ok":false,"error":"..."}`）。JS 封装会在 `ok=false` 时抛出 `Error`。
+
+| 方法 | 参数 | 返回 | 所需权限 |
+| --- | --- | --- | --- |
+| `app.info` | `{}` | `{versionName,packageName,sdkInt,filesDir,pluginsDir,currentProviderId,currentModelId,pluginCount}` | — |
+| `settings.get` | `{}` | 完整 `AppSettings` JSON | `settings` |
+| `settings.update` | 任意 AppSettings 字段（如 `{themeMode:"DARK"}`, `{customColorEnabled:true,customColor:4294198070}`, `{globalSystemPrompt:"..."}`, `{aiGenerateTitle:false}`, `{maxToolRounds:30}`, `{currentProviderId,currentModelId}`, `{searchMode:"FORCE"}`, `{searchProviderId}`） | 更新后的 AppSettings JSON；`themeMode` 接受大小写 | `settings` |
+| `providers.list` | `{}` | `ProviderConfig[]` | `providers` |
+| `providers.add` | `ProviderConfig`（id 可省略；可附 `apiKey` 字段一并保存） | 保存后的 `ProviderConfig` | `providers` |
+| `providers.update` | `{id, ...部分字段}`，与现有提供商合并 | 更新后的 `ProviderConfig` | `providers` |
+| `providers.remove` | `{id}` | `{}` | `providers` |
+| `providers.setApiKey` / `getApiKey` | `{id,key}` / `{id}` | `{}` / 字符串 | `providers` |
+| `providers.setCurrent` | `{providerId,modelId}` | `{}` | `providers` |
+| `search.list / add / update / remove / setApiKey / setCurrent` | 对应 `SearchProviderConfig`（`kind`: `DEEPSEEK` / `TAVILY`） | 配置/数组/`{}` | `search` |
+| `sessions.list` | `{}` | `ChatSession[]`（含全部消息） | `sessions` |
+| `sessions.get` | `{id}` | `ChatSession` | `sessions` |
+| `sessions.create` | 可选 `{title,systemPrompt,...}` / 完整 ChatSession | 新会话 | `sessions` |
+| `sessions.update` | `{id, ...部分字段}`，与现有会话合并（可修改 title、messages、systemPrompt、会话级工具/搜索/调用方式设置） | 更新后的会话 | `sessions` |
+| `sessions.remove` | `{id}` | `{}` | `sessions` |
+| `tools.list` | `{}` | `[{name,description,parameters}]`（当前模型/会话设置下的内置+插件工具） | `tools` |
+| `tools.call` | `{name, arguments}`（`arguments` 可为对象或 JSON 字符串） | 工具结果文本；内置/其它插件工具均可调用（嵌套上限 8 层，草稿/素材状态为临时 state，不回写会话） | `tools` |
+| `files.read` / `files.readBase64` | `{path}` | 文本 / Base64 | `filesystem` |
+| `files.write` / `files.append` / `files.writeBase64` | `{path,content}` / `{path,base64}` | 绝对路径 | `filesystem` |
+| `files.exists` / `files.delete` / `files.mkdirs` | `{path}` | 布尔 | `filesystem` |
+| `files.list` | `{path}`（`~` 或 `.` 为插件私有目录） | `[{name,path,isDir,size,lastModified}]` | `filesystem` |
+| `files.stat` | `{path}` | `{path,name,isDir,isFile,size,lastModified}` | `filesystem` |
+| `ui.notify` | `{message}` | `{}`（应用内提示） | `ui` |
+| `ui.setThemeColor` | `{color:"#RRGGBB"}` | 颜色字符串（写入自定义主色） | `ui` |
+
+JS 命名空间示例：
+```js
+Aict.registerTool({
+  id: "night_mode", title: "切换深色", description: "把应用切到深色主题",
+  parameters: { type: "object", properties: {} },
+  run: function (args, ctx) {
+    var s = ctx.settings.update({ themeMode: "DARK" });
+    return "主题：" + s.themeMode;
+  }
+});
+```
+
+`ctx`（工具 / 钩子 / 动作 / 协议处理器）包含：`config`、`http`、`storage`、`log`、`notify`、`host`、`app`、`settings`、`providers`、`search`、`sessions`、`tools`、`files`、`ui`。
+
+### 9.4 扩展点总览
+
+| 扩展点 | 注册方式 | 执行入口 / 权限 | 说明 |
+| --- | --- | --- | --- |
+| 工具 | `Aict.registerTool(...)` | `plugin_<插件>_<id>`；`tools` + 功能开关 | 自动进入会话工具列表与 `run_js` 的 `aict.call` |
+| 提供商预设 | `Aict.registerProvider(...)` | `providers` + 功能开关 | `protocol:"plugin:<协议id>"` 使用自定义协议 |
+| 自定义协议 | `Aict.registerProtocol({id,name,description,buildRequest,onEvent,onResponse})` | `providers` + 协议功能开关 | 见 4.6 |
+| `beforeRequest` 钩子 | `Aict.registerHook("beforeRequest", fn)` | `hooks` + 钩子开关 | 返回字符串 = 追加提示词；返回对象：`{systemPromptAppend?, systemPrompt?(替换), params?(合并进模型参数，仅本次提问)}` |
+| `beforeTool` 钩子 | `Aict.registerHook("beforeTool", fn)` | `hooks` + 钩子开关 | ctx `{tool,args,config}`；返回 `{args:{...}}` 改写参数；返回 `{skip:true,result:"..."}` 跳过执行并直接返回结果（可拦截/替换任意内置工具） |
+| `afterTool` 钩子 | `Aict.registerHook("afterTool", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{result:"..."}` 改写工具回传结果 |
+| `generateTitle` 钩子 | `Aict.registerHook("generateTitle", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{title:"..."}` 直接作为会话标题（无需 API Key，覆盖内置标题生成） |
+| 事件钩子 | `Aict.registerHook(event, fn)` | `hooks` + 钩子开关 | 已触发事件：`onUserMessage`、`onReply`、`onSessionCreate`、`onSessionDelete`；也可注册自定义事件名，通过宿主 `Aict.host` 无内置触发。事件只观察不阻断 |
+| HTML 面板 | `panels` + `Aict.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
+| 动作按钮 | `Aict.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
+| 主题预设 | `Aict.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
+| DEX 原生扩展 | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API |
+
+### 9.5 权限与功能矩阵界面
+
+**设置 → 插件 → 权限与功能管理**（或在插件详情点击“逐项开关权限与功能”）：
+
+- 每个插件一张卡片：启用总开关；
+- **权限**：13 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
+- **功能开关**：按类别列出该插件注册的每个工具、工作流钩子、面板、提供商预设、自定义协议、界面动作与主题，逐项开关；
+- 所有开关立即持久化到 `installed.json` 并即时影响运行中的调用；`java`/`dex` 变化会重新加载插件运行时。

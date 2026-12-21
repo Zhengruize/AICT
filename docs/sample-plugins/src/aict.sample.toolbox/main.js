@@ -79,3 +79,25 @@ Aict.registerPanelHandler("stats", function (action, data, ctx) {
   }
   return { error: "未知操作：" + action };
 });
+
+
+// V4 示例：聊天输入栏动作按钮（placement: "chat" 显示在对话输入栏上方；其它值显示在插件详情）
+Aict.registerAction({
+  id: "cheatsheet",
+  title: "字数小抄",
+  description: "在聊天栏显示一个快捷按钮，点击后提示 word_count / text_transform 的用法",
+  placement: "chat",
+  run: function (ctx) {
+    ctx.notify("文字工具箱：让模型调用 word_count 统计字数，或调用 text_transform 转换大小写/反转文本");
+    return "文字工具箱动作已执行";
+  }
+});
+
+// V4 示例：主题预设（插件详情页可一键应用主色到应用主题）
+Aict.registerTheme({
+  id: "toolbox_indigo",
+  name: "工具靛蓝",
+  primary: "#3949AB",
+  secondary: "#5C6BC0",
+  background: "#F5F6FF"
+});

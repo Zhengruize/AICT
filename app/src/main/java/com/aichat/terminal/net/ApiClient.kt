@@ -12,10 +12,12 @@ import com.aichat.terminal.data.ToolRun
 import com.aichat.terminal.data.Usage
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.tools.ToolSpec
+import com.aichat.terminal.tools.plugin.PluginProtocolAdapter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -60,6 +62,8 @@ data class ChatRequest(
     val history: List<ChatMessage>,
     /** 可用工具（空表示不启用工具调用） */
     val tools: List<ToolSpec> = emptyList(),
+    /** 插件自定义协议适配器（非空时由插件负责构建请求与解析响应，忽略 protocol/baseUrl 的默认逻辑） */
+    val customProtocol: PluginProtocolAdapter? = null,
 )
 
 internal class MutableToolCall {
@@ -633,6 +637,11 @@ object ApiClient {
     // ---------------- 流式请求 ----------------
 
     fun streamChat(req: ChatRequest, onCall: (Call) -> Unit = {}): Flow<StreamEvent> = flow {
+        val custom = req.customProtocol
+        if (custom != null) {
+            emitAll(customProtocolFlow(req, custom, onCall))
+            return@flow
+        }
         val provider = req.provider
         val base = normalizeBase(provider.baseUrl)
         if (base.isBlank()) {
@@ -708,6 +717,294 @@ object ApiClient {
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    // ---------------- 插件自定义协议 ----------------
+
+    private fun customProtocolContext(req: ChatRequest): String {
+        val p = req.provider
+        val m = req.model
+        val history = req.history.map { msg ->
+            buildJsonObject {
+                put("id", msg.id)
+                put("role", msg.role.name.lowercase())
+                put("content", msg.content)
+                if (msg.reasoning.isNotBlank()) put("reasoning", msg.reasoning)
+                if (msg.processText.isNotBlank()) put("processText", msg.processText)
+                if (msg.attachments.isNotEmpty()) {
+                    put("attachments", JsonArray(msg.attachments.map { a ->
+                        buildJsonObject {
+                            put("type", a.type.name.lowercase())
+                            put("name", a.name)
+                            put("mime", a.mime)
+                            put("path", a.path)
+                            if (a.text != null) put("text", a.text)
+                        }
+                    }))
+                }
+                if (msg.toolCalls.isNotEmpty()) {
+                    put("toolCalls", JsonArray(msg.toolCalls.map { c ->
+                        buildJsonObject {
+                            put("id", c.id)
+                            put("name", c.name)
+                            put("arguments", c.arguments)
+                        }
+                    }))
+                }
+                if (msg.toolRuns.isNotEmpty()) {
+                    put("toolRuns", JsonArray(msg.toolRuns.map { r ->
+                        buildJsonObject {
+                            put("id", r.id)
+                            put("name", r.name)
+                            put("arguments", r.arguments)
+                            put("status", r.status)
+                            put("result", r.resultText)
+                            if (r.error != null) put("error", r.error)
+                        }
+                    }))
+                }
+            }
+        }
+        return buildJsonObject {
+            put("provider", buildJsonObject {
+                put("id", p.id)
+                put("name", p.name)
+                put("baseUrl", p.baseUrl)
+                put("protocol", p.protocol.name.lowercase())
+                if (p.headers.isNotEmpty()) {
+                    put("headers", JsonObject(p.headers.mapValues { JsonPrimitive(it.value) }))
+                }
+            })
+            put("model", buildJsonObject {
+                put("id", m.id)
+                put("name", m.displayName)
+                put("params", runCatching { json.parseToJsonElement(m.params) }.getOrDefault(JsonObject(emptyMap())))
+            })
+            put("apiKey", req.apiKey)
+            put("systemPrompt", req.systemPrompt)
+            put("history", JsonArray(history))
+            put("tools", JsonArray(req.tools.map { t ->
+                buildJsonObject {
+                    put("name", t.name)
+                    put("description", t.description)
+                    put("parameters", t.parameters)
+                }
+            }))
+        }.toString()
+    }
+
+    private fun parsePluginUsage(el: JsonElement?): Usage? {
+        val u = el as? JsonObject ?: return null
+        fun int(vararg keys: String): Int {
+            for (k in keys) {
+                (u[k] as? JsonPrimitive)?.intOrNull?.let { return it }
+            }
+            return 0
+        }
+        val prompt = int("prompt_tokens", "input_tokens", "inputTokens")
+        val completion = int("completion_tokens", "output_tokens", "outputTokens")
+        val total = int("total_tokens", "totalTokens").takeIf { it != 0 } ?: (prompt + completion)
+        val reasoning = int("reasoning_tokens", "reasoningTokens")
+        val cached = int("cached_tokens", "cachedTokens", "cache_read_input_tokens")
+        if (prompt == 0 && completion == 0 && total == 0) return null
+        return Usage(prompt, completion, total, reasoning, cached)
+    }
+
+    private suspend fun FlowCollector<StreamEvent>.emitPluginProtocolEvents(raw: String): Boolean {
+        val el = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+        val arr: JsonArray = when (el) {
+            is JsonArray -> el
+            is JsonObject -> (el["events"] as? JsonArray) ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        var done = false
+        for (item in arr) {
+            val obj = item as? JsonObject ?: continue
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            when (type) {
+                "text", "delta" -> {
+                    val delta = (obj["delta"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
+                    if (!delta.isNullOrEmpty()) emit(StreamEvent.Text(delta))
+                }
+                "reasoning", "thinking" -> {
+                    val delta = (obj["delta"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
+                    if (!delta.isNullOrEmpty()) emit(StreamEvent.Reasoning(delta))
+                }
+                "usage" -> {
+                    parsePluginUsage(obj["usage"] ?: obj)?.let { emit(StreamEvent.UsageUpdate(it)) }
+                }
+                "toolcalls", "tool_calls", "toolcall", "tool_call" -> {
+                    val callsEl = when {
+                        obj["calls"] is JsonArray -> obj["calls"] as JsonArray
+                        obj["toolCalls"] is JsonArray -> obj["toolCalls"] as JsonArray
+                        obj["tool_calls"] is JsonArray -> obj["tool_calls"] as JsonArray
+                        obj["name"] != null -> JsonArray(listOf(obj))
+                        else -> JsonArray(emptyList())
+                    }
+                    val calls = callsEl.mapNotNull { c ->
+                        val co = c as? JsonObject ?: return@mapNotNull null
+                        val fn = co["function"] as? JsonObject
+                        val name = (fn?.get("name") ?: co["name"])?.let { (it as? JsonPrimitive)?.contentOrNull } ?: return@mapNotNull null
+                        val args = (fn?.get("arguments") ?: co["arguments"] ?: co["input"])?.let { a ->
+                            when (a) {
+                                is JsonPrimitive -> a.contentOrNull ?: a.toString()
+                                else -> a.toString()
+                            }
+                        } ?: "{}"
+                        val id = (co["id"] as? JsonPrimitive)?.contentOrNull
+                            ?: ("call_" + java.util.UUID.randomUUID().toString().take(10))
+                        ToolCall(id = id, name = name, arguments = args.ifBlank { "{}" })
+                    }
+                    if (calls.isNotEmpty()) emit(StreamEvent.ToolCalls(calls))
+                }
+                "done", "finish", "finished" -> {
+                    val reason = (obj["finishReason"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["finish_reason"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["reason"] as? JsonPrimitive)?.contentOrNull
+                    done = true
+                    emit(StreamEvent.Done(reason))
+                }
+                "error", "failure" -> {
+                    val msg = (obj["message"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["error"] as? JsonPrimitive)?.contentOrNull
+                        ?: "插件协议返回错误"
+                    done = true
+                    emit(StreamEvent.Failure(msg))
+                }
+                else -> Unit
+            }
+        }
+        return done
+    }
+
+    private fun customProtocolFlow(
+        req: ChatRequest,
+        adapter: PluginProtocolAdapter,
+        onCall: (Call) -> Unit,
+    ): Flow<StreamEvent> = flow {
+        val ctxJson = customProtocolContext(req)
+        val builtRaw = adapter.buildRequest(ctxJson).getOrElse { e ->
+            emit(StreamEvent.Failure("插件协议构建请求失败：${e.message ?: "未知错误"}"))
+            return@flow
+        }
+        val built = runCatching { json.parseToJsonElement(builtRaw).jsonObject }.getOrElse {
+            emit(StreamEvent.Failure("插件协议 buildRequest 未返回合法 JSON 对象"))
+            return@flow
+        }
+        val url = (built["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (url.isBlank()) {
+            emit(StreamEvent.Failure("插件协议未返回 url"))
+            return@flow
+        }
+        val method = ((built["method"] as? JsonPrimitive)?.contentOrNull ?: "POST").trim().uppercase()
+        val stream = when (val s = built["stream"]) {
+            null -> true
+            is JsonPrimitive -> s.booleanOrNullCompat() ?: true
+            else -> true
+        }
+        val bodyText = when (val b = built["body"]) {
+            null -> null
+            is JsonPrimitive -> b.contentOrNull
+            else -> b.toString()
+        }
+        val headersObj = built["headers"] as? JsonObject
+        val builder = try {
+            Request.Builder().url(url)
+        } catch (e: Exception) {
+            emit(StreamEvent.Failure("插件协议返回的 url 无效：$url"))
+            return@flow
+        }
+        var contentType = "application/json; charset=utf-8"
+        headersObj?.forEach { (k, v) ->
+            if (k.isNotBlank()) {
+                val value = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+                if (k.equals("Content-Type", ignoreCase = true)) contentType = value
+                runCatching { builder.header(k.trim(), value) }
+            }
+        }
+        val request = try {
+            val rb = if (bodyText != null) bodyText.toRequestBody(contentType.toMediaType())
+            else if (method in setOf("POST", "PUT", "PATCH")) ByteArray(0).toRequestBody(null) else null
+            builder.method(method, rb).build()
+        } catch (e: Exception) {
+            emit(StreamEvent.Failure("插件协议构造 HTTP 请求失败：${e.message}"))
+            return@flow
+        }
+        val call = http.newCall(request)
+        onCall(call)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = runCatching { resp.body.string() }.getOrDefault("")
+                    emit(StreamEvent.Failure(formatHttpError(resp.code, errText), resp.code))
+                    return@flow
+                }
+                if (!stream) {
+                    val body = runCatching { resp.body.string() }.getOrDefault("")
+                    val evRaw = adapter.onResponse(adapter.currentState(), body).getOrElse { e ->
+                        emit(StreamEvent.Failure("插件协议解析响应失败：${e.message ?: "未知错误"}"))
+                        return@flow
+                    }
+                    val done = emitPluginProtocolEvents(evRaw)
+                    if (!done) emit(StreamEvent.Done())
+                } else {
+                    val source = resp.body.source()
+                    var done = false
+                    var sawAnyEvent = false
+                    val dataBuf = StringBuilder()
+                    suspend fun flush(): Boolean {
+                        if (dataBuf.isEmpty()) return false
+                        val data = dataBuf.toString()
+                        dataBuf.setLength(0)
+                        sawAnyEvent = true
+                        val evRaw = adapter.onEvent(adapter.currentState(), data).getOrElse { e ->
+                            emit(StreamEvent.Failure("插件协议解析事件失败：${e.message ?: "未知错误"}"))
+                            return true
+                        }
+                        return emitPluginProtocolEvents(evRaw)
+                    }
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        if (line.isEmpty()) {
+                            if (flush()) { done = true; break }
+                        } else if (line.startsWith("data:")) {
+                            if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                            dataBuf.append(line.removePrefix("data:").trimStart())
+                        } else if (line.startsWith(":") || line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
+                            // SSE 元数据行忽略
+                        } else {
+                            // 非标准 SSE：把整行当作一次事件数据
+                            sawAnyEvent = true
+                            val evRaw = adapter.onEvent(adapter.currentState(), line).getOrElse { e ->
+                                emit(StreamEvent.Failure("插件协议解析事件失败：${e.message ?: "未知错误"}"))
+                                return@flow
+                            }
+                            if (emitPluginProtocolEvents(evRaw)) { done = true; break }
+                        }
+                    }
+                    if (!done && dataBuf.isNotEmpty()) {
+                        val evRaw = adapter.onEvent(adapter.currentState(), dataBuf.toString()).getOrElse { e ->
+                            emit(StreamEvent.Failure("插件协议解析事件失败：${e.message ?: "未知错误"}"))
+                            return@flow
+                        }
+                        if (emitPluginProtocolEvents(evRaw)) done = true
+                    }
+                    if (!done && sawAnyEvent) emit(StreamEvent.Done())
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!call.isCanceled()) {
+                emit(StreamEvent.Failure("插件协议网络请求失败：${e.message ?: e.javaClass.simpleName}"))
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun JsonPrimitive.booleanOrNullCompat(): Boolean? =
+        contentOrNull?.lowercase()?.let { when (it) { "true" -> true; "false" -> false; else -> null } }
 
     // ---------------- Chat Completions SSE ----------------
 

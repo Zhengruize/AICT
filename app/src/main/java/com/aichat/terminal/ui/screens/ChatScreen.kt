@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -115,6 +116,8 @@ import com.aichat.terminal.data.Role
 import com.aichat.terminal.data.ChatSession
 import com.aichat.terminal.data.Presets
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.tools.plugin.featureEnabled
+import com.aichat.terminal.tools.plugin.permissionGranted
 import com.aichat.terminal.data.ToolCallMode
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.supports
@@ -463,6 +466,39 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                         else -> "$enabledToolCount/5"
                     }
                     val callMode = session.toolCallMode
+                    // 插件注册的聊天栏动作按钮（仅显示已授权 ui 且功能项开启的 chat 动作）
+                    val chatActions = state.plugins.flatMap { info ->
+                        if (!info.enabled || info.error != null || !info.permissionGranted("ui")) emptyList()
+                        else info.actions
+                            .filter { it.placement == "chat" && info.featureEnabled("action", it.id) }
+                            .map { info to it }
+                    }
+                    if (chatActions.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(start = 4.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            chatActions.forEach { (info, action) ->
+                                FilterChip(
+                                    selected = false,
+                                    enabled = !isStreaming,
+                                    onClick = { vm.runPluginAction(info.id, action.id) },
+                                    label = { Text("插件：${action.title}") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Extension,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

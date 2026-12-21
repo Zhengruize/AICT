@@ -25,6 +25,9 @@ internal data class RuntimeDiscovery(
     val tools: List<DiscoveredTool> = emptyList(),
     val providers: List<PluginProviderPreset> = emptyList(),
     val hooks: List<String> = emptyList(),
+    val protocols: List<PluginProtocolPreset> = emptyList(),
+    val actions: List<PluginActionPreset> = emptyList(),
+    val themes: List<PluginThemePreset> = emptyList(),
 )
 
 /** 运行期与宿主交互的能力集合（网络白名单、配置、私有存储、日志/提示、注册收集）。 */
@@ -36,6 +39,10 @@ internal interface RuntimeHost {
     fun storageRemove(key: String)
     fun log(message: String)
     fun notify(message: String)
+    /** 通用宿主 API（返回 {"ok":true,"result":...} 或 {"ok":false,"error":...} JSON 信封）。 */
+    fun hostCall(method: String, argsJson: String): String
+    /** 全开放 Java 互操作模式下注入脚本作用域的 Java 对象（默认无）。 */
+    fun javaObjects(): Map<String, Any> = emptyMap()
 }
 
 internal interface PluginRuntime {
@@ -44,6 +51,8 @@ internal interface PluginRuntime {
     fun invokeTool(toolId: String, argsJson: String): Result<String>
     fun invokeHook(name: String, ctxJson: String): Result<String?>
     fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?>
+    fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String>
+    fun invokeAction(actionId: String, ctxJson: String): Result<String>
     fun close()
 }
 
@@ -58,6 +67,9 @@ internal class DiscoveryCollector {
     val tools = LinkedHashMap<String, DiscoveredTool>()
     val providers = LinkedHashMap<String, PluginProviderPreset>()
     val hooks = LinkedHashSet<String>()
+    val protocols = LinkedHashMap<String, PluginProtocolPreset>()
+    val actions = LinkedHashMap<String, PluginActionPreset>()
+    val themes = LinkedHashMap<String, PluginThemePreset>()
 
     fun registerTool(metaJson: String) {
         val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
@@ -104,6 +116,43 @@ internal class DiscoveryCollector {
         val n = name.trim()
         if (n.isNotEmpty()) hooks.add(n)
     }
+
+    fun registerProtocol(metaJson: String) {
+        val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
+        val id = obj.strOf("id").trim()
+        if (id.isEmpty()) return
+        protocols[id] = PluginProtocolPreset(
+            id = id,
+            name = obj.strOf("name").ifBlank { id },
+            description = obj.strOf("description"),
+        )
+    }
+
+    fun registerAction(metaJson: String) {
+        val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
+        val id = obj.strOf("id").trim()
+        if (id.isEmpty()) return
+        val placement = obj.strOf("placement").lowercase().ifBlank { "settings" }
+        actions[id] = PluginActionPreset(
+            id = id,
+            title = obj.strOf("title").ifBlank { id },
+            description = obj.strOf("description"),
+            placement = if (placement == "chat") "chat" else "settings",
+        )
+    }
+
+    fun registerTheme(metaJson: String) {
+        val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
+        val id = obj.strOf("id").trim()
+        if (id.isEmpty()) return
+        themes[id] = PluginThemePreset(
+            id = id,
+            name = obj.strOf("name").ifBlank { id },
+            primary = obj.strOf("primary").trim(),
+            secondary = obj.strOf("secondary").trim(),
+            background = obj.strOf("background").trim(),
+        )
+    }
 }
 
 private fun JsonObject.strOf(key: String): String = this[key]?.let { el ->
@@ -114,6 +163,7 @@ private fun JsonObject.strOf(key: String): String = this[key]?.let { el ->
 internal class PluginJsRuntimeInstance(
     private val entryFile: File,
     private val host: RuntimeHost,
+    private val allowJava: Boolean = false,
 ) : PluginRuntime {
     override val runtimeLabel = "JS"
 
@@ -138,6 +188,18 @@ internal class PluginJsRuntimeInstance(
                         val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
                         collector?.registerHook(name)
                     }
+                    "ok"
+                }
+                "registerProtocol" -> {
+                    if (mode == "describe") collector?.registerProtocol(argsJson)
+                    "ok"
+                }
+                "registerAction" -> {
+                    if (mode == "describe") collector?.registerAction(argsJson)
+                    "ok"
+                }
+                "registerTheme" -> {
+                    if (mode == "describe") collector?.registerTheme(argsJson)
                     "ok"
                 }
                 "getConfig" -> ops.configJson()
@@ -169,6 +231,12 @@ internal class PluginJsRuntimeInstance(
                     ops.notify(msg)
                     "ok"
                 }
+                "host" -> {
+                    val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
+                    val m = obj?.strOf("method").orEmpty()
+                    val args = obj?.get("args")?.toString() ?: "{}"
+                    if (m.isEmpty()) """{"ok":false,"error":"host 缺少 method"}""" else ops.hostCall(m, args)
+                }
                 else -> """{"ok":false,"error":"未知宿主方法：$method"}"""
             }
         }
@@ -194,11 +262,16 @@ internal class PluginJsRuntimeInstance(
             payloadJson = "{}",
             bridge = bridgeFor("describe", collector, host),
             timeoutMs = 8_000L,
+            allowJava = allowJava,
+            javaObjects = if (allowJava) host.javaObjects() else emptyMap(),
         ).map {
             RuntimeDiscovery(
                 tools = collector.tools.values.toList(),
                 providers = collector.providers.values.toList(),
                 hooks = collector.hooks.toList(),
+                protocols = collector.protocols.values.toList(),
+                actions = collector.actions.values.toList(),
+                themes = collector.themes.values.toList(),
             )
         }
     }
@@ -211,6 +284,8 @@ internal class PluginJsRuntimeInstance(
             payloadJson = payloadJson,
             bridge = bridgeFor(mode, null, host),
             timeoutMs = timeoutMs,
+            allowJava = allowJava,
+            javaObjects = if (allowJava) host.javaObjects() else emptyMap(),
         ).fold(
             onSuccess = { raw -> parseEnvelope(raw) },
             onFailure = { Result.failure(it) },
@@ -249,6 +324,25 @@ internal class PluginJsRuntimeInstance(
         }
     }
 
+    override fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String> {
+        val dataEl = runCatching { runtimeJson.parseToJsonElement(dataJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("protocolId", protocolId)
+            put("action", action)
+            put("data", dataEl)
+        }.toString()
+        return invoke("protocol", payload, timeoutMs = 45_000L)
+    }
+
+    override fun invokeAction(actionId: String, ctxJson: String): Result<String> {
+        val ctxEl = runCatching { runtimeJson.parseToJsonElement(ctxJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("id", actionId)
+            put("ctx", ctxEl)
+        }.toString()
+        return invoke("action", payload, timeoutMs = 60_000L)
+    }
+
     override fun close() = Unit
 }
 
@@ -279,6 +373,10 @@ internal class PluginDexRuntimeInstance(
         override fun http(requestJson: String): String = host.http(requestJson)
         override fun log(message: String) = host.log(message)
         override fun notify(message: String) = host.notify(message)
+        override fun call(method: String, argsJson: String): String = host.hostCall(method, argsJson ?: "{}")
+        override fun registerProtocol(metaJson: String) = collector.registerProtocol(metaJson)
+        override fun registerAction(metaJson: String) = collector.registerAction(metaJson)
+        override fun registerTheme(metaJson: String) = collector.registerTheme(metaJson)
     }
 
     private fun ensureRegisteredLocked(): Pair<AictDexPlugin, DiscoveryCollector> {
@@ -309,6 +407,9 @@ internal class PluginDexRuntimeInstance(
                 tools = col.tools.values.toList(),
                 providers = col.providers.values.toList(),
                 hooks = col.hooks.toList(),
+                protocols = col.protocols.values.toList(),
+                actions = col.actions.values.toList(),
+                themes = col.themes.values.toList(),
             )
         }
     }
@@ -333,6 +434,20 @@ internal class PluginDexRuntimeInstance(
             val (plugin, _) = ensureRegisteredLocked()
             val raw = plugin.onInvoke("panel", "$panelId/$action", dataJson.ifBlank { "{}" })
             if (raw.isNullOrBlank() || raw == "null") null else raw
+        }
+    }
+
+    override fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            plugin.onInvoke("protocol", "$protocolId/$action", dataJson.ifBlank { "{}" }) ?: ""
+        }
+    }
+
+    override fun invokeAction(actionId: String, ctxJson: String): Result<String> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            plugin.onInvoke("action", actionId, ctxJson.ifBlank { "{}" }) ?: ""
         }
     }
 

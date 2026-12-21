@@ -44,4 +44,27 @@ public interface DexPluginHost {
 
     /** 在界面弹出提示消息。 */
     void notify(String message);
+
+    // ---------------- V4 全权限 / 全组件接口（默认实现保证旧插件二进制兼容） ----------------
+
+    /**
+     * 调用宿主通用 API（与 JS 的 Aict.host(method, args) 相同，返回 {"ok":true,"result":...} JSON 信封）。
+     * 可用方法见插件开发文档：app.info / settings.get / settings.update / providers.* / search.* /
+     * sessions.* / tools.* / files.* / ui.* 等；具体可用性受插件权限矩阵控制。
+     */
+    default String call(String method, String argsJson) {
+        return "{\"ok\":false,\"error\":\"host.call 不可用\"}";
+    }
+
+    /** 注册自定义协议（metaJson：{"id","name","description"}），之后 onInvoke("protocol","id/action",payload) 被调用。 */
+    default void registerProtocol(String metaJson) {
+    }
+
+    /** 注册界面动作（metaJson：{"id","title","description","placement":"chat|settings"}）。 */
+    default void registerAction(String metaJson) {
+    }
+
+    /** 注册主题预设（metaJson：{"id","name","primary":"#RRGGBB","secondary":"","background":""}）。 */
+    default void registerTheme(String metaJson) {
+    }
 }

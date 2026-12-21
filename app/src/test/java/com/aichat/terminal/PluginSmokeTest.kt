@@ -76,5 +76,15 @@ class PluginSmokeTest {
         rule.onNode(hasText("插件日志", substring = true)).performScrollTo()
         rule.waitForIdle()
         waitText("插件日志")
+        waitText("插件动作")
+        waitText("主题预设")
+
+        // 进入统一的权限与功能矩阵界面
+        rule.onNode(hasText("逐项开关权限与功能") and hasClickAction()).performScrollTo().performClick()
+        rule.waitForIdle()
+        waitText("插件权限与功能")
+        waitText("功能开关")
+        waitText("Java 互操作")
+        waitText("DEX 原生代码")
     }
 }
