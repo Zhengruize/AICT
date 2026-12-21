@@ -23,7 +23,7 @@ fun interface PluginHostBridge {
 /**
  * 插件 JavaScript 运行时（Rhino 解释模式）。
  *
- * - 默认沙箱模式：禁止 Java 类访问，只暴露宿主注入的 Aict API。
+ * - 默认沙箱模式：禁止 Java 类访问，只暴露宿主注入的 AICT API（兼容别名 Aict）。
  * - `allowJava = true`（插件声明 `java` 权限或 `*` 且用户未关闭）：移除 ClassShutter 与 WrapFactory 限制，
  *   脚本可直接使用 `java` / `Packages` / `__aict_app` / `__aict_android_context` 等 Java 对象；
  *   指令计数超时仍然生效，但阻塞式 Java 调用无法被中断。
@@ -200,7 +200,7 @@ object PluginJsRuntime {
     }
 
     private val PRELUDE = """
-var Aict = (function () {
+var AICT = (function () {
   var tools = {};
   var hooks = {};
   var panels = {};
@@ -222,7 +222,7 @@ var Aict = (function () {
   }
 
   function registerTool(def) {
-    if (!def || !def.id) { throw new Error("Aict.registerTool 需要 id"); }
+    if (!def || !def.id) { throw new Error("AICT.registerTool 需要 id"); }
     var id = String(def.id);
     var meta = {
       id: id,
@@ -234,21 +234,21 @@ var Aict = (function () {
     tools[id] = { id: id, meta: meta, run: def.run };
   }
   function registerProvider(def) {
-    if (!def || !def.id) { throw new Error("Aict.registerProvider 需要 id"); }
+    if (!def || !def.id) { throw new Error("AICT.registerProvider 需要 id"); }
     if (__AICT_MODE === "describe") { post("registerProvider", def); }
   }
   function registerHook(name, fn) {
     name = String(name);
-    if (typeof fn !== "function") { throw new Error("Aict.registerHook(" + name + ") 需要函数"); }
+    if (typeof fn !== "function") { throw new Error("AICT.registerHook(" + name + ") 需要函数"); }
     if (__AICT_MODE === "describe") { post("registerHook", { name: name }); return; }
     hooks[name] = fn;
   }
   function registerPanelHandler(panelId, fn) {
-    if (typeof fn !== "function") { throw new Error("Aict.registerPanelHandler 需要函数"); }
+    if (typeof fn !== "function") { throw new Error("AICT.registerPanelHandler 需要函数"); }
     if (__AICT_MODE !== "describe") { panels[String(panelId)] = fn; }
   }
   function registerProtocol(def) {
-    if (!def || !def.id) { throw new Error("Aict.registerProtocol 需要 id"); }
+    if (!def || !def.id) { throw new Error("AICT.registerProtocol 需要 id"); }
     var id = String(def.id);
     if (__AICT_MODE === "describe") {
       post("registerProtocol", { id: id, name: String(def.name || id), description: String(def.description || "") });
@@ -256,7 +256,7 @@ var Aict = (function () {
     protocols[id] = def;
   }
   function registerAction(def) {
-    if (!def || !def.id) { throw new Error("Aict.registerAction 需要 id"); }
+    if (!def || !def.id) { throw new Error("AICT.registerAction 需要 id"); }
     var id = String(def.id);
     if (__AICT_MODE === "describe") {
       post("registerAction", {
@@ -269,7 +269,7 @@ var Aict = (function () {
     actions[id] = def;
   }
   function registerTheme(def) {
-    if (!def || !def.id) { throw new Error("Aict.registerTheme 需要 id"); }
+    if (!def || !def.id) { throw new Error("AICT.registerTheme 需要 id"); }
     if (__AICT_MODE === "describe") {
       post("registerTheme", {
         id: String(def.id),
@@ -432,6 +432,8 @@ var Aict = (function () {
     }
   };
 })();
+// 兼容旧插件：Aict 作为 AICT 的别名继续可用
+var Aict = AICT;
     """.trimIndent()
 
     private val DISPATCH = """
@@ -441,15 +443,15 @@ var Aict = (function () {
     var p = JSON.parse(__AICT_PAYLOAD);
     var res;
     if (__AICT_MODE === "tool") {
-      res = Aict.__runTool(p.id, p.args || {});
+      res = AICT.__runTool(p.id, p.args || {});
     } else if (__AICT_MODE === "hook") {
-      res = Aict.__runHook(p.name, p.ctx || {});
+      res = AICT.__runHook(p.name, p.ctx || {});
     } else if (__AICT_MODE === "panel") {
-      res = Aict.__runPanel(p.panelId, p.action, p.data || {});
+      res = AICT.__runPanel(p.panelId, p.action, p.data || {});
     } else if (__AICT_MODE === "protocol") {
-      res = Aict.__runProtocol(p.protocolId, p.action, p.data || {});
+      res = AICT.__runProtocol(p.protocolId, p.action, p.data || {});
     } else if (__AICT_MODE === "action") {
-      res = Aict.__runAction(p.id, p.ctx || {});
+      res = AICT.__runAction(p.id, p.ctx || {});
     } else {
       throw new Error("未知调用模式：" + __AICT_MODE);
     }

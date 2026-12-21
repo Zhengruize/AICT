@@ -43,6 +43,7 @@ import com.aichat.terminal.ui.screens.ChatScreen
 import com.aichat.terminal.ui.screens.ChatsScreen
 import com.aichat.terminal.ui.screens.PluginDetailScreen
 import com.aichat.terminal.ui.screens.PluginDocsScreen
+import com.aichat.terminal.ui.screens.PluginInstallConfirmDialog
 import com.aichat.terminal.ui.screens.PluginPanelScreen
 import com.aichat.terminal.ui.screens.PluginPermissionsScreen
 import com.aichat.terminal.ui.screens.PluginsScreen
@@ -122,6 +123,10 @@ fun AppRoot(vm: AppViewModel, state: AppUiState) {
         is Route.PluginPanel -> PluginPanelScreen(vm, state, route.pluginId, route.panelId, snackbarHostState)
         is Route.PluginDocs -> PluginDocsScreen(vm, snackbarHostState)
         is Route.PluginPermissions -> PluginPermissionsScreen(vm, state, snackbarHostState)
+    }
+    // 安装确认弹窗挂载在根节点：插件通过宿主 API（plugins.install）请求安装时，无论在哪个页面都能弹出
+    state.pendingPluginInstall?.let { pending ->
+        PluginInstallConfirmDialog(pending, onCancel = { vm.cancelPluginInstall() }, onConfirm = { vm.confirmPluginInstall() })
     }
 }
 

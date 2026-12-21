@@ -1,6 +1,6 @@
 // 示例：注册一个 OpenAI Chat 兼容的提供商预设。
 // 安装并启用后，它会出现在「提供商」页，可在那里填写 API Key 与修改 Base URL / 模型。
-Aict.registerProvider({
+AICT.registerProvider({
   id: "siliconflow",
   name: "示例 · 硅基流动兼容",
   protocol: "openai-chat",

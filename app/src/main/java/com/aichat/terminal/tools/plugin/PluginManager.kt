@@ -323,7 +323,7 @@ class PluginManager(private val context: Context) {
         "onReply" -> "事件：最终答复发布后触发"
         "onSessionCreate" -> "事件：新建会话后触发"
         "onSessionDelete" -> "事件：删除会话后触发"
-        else -> "自定义事件/钩子（可通过 Aict.registerHook 监听）"
+        else -> "自定义事件/钩子（可通过 AICT.registerHook 监听）"
     }
 
     private fun parseManifestFile(file: File): PluginManifest? {
@@ -952,6 +952,20 @@ class PluginManager(private val context: Context) {
                     }
                 }.getOrElse { e -> err(e.message ?: "文件操作失败") }
             }
+            method == "plugins.install" -> {
+                if (!allowed("plugins")) return err("未授予 plugins 权限（可在 设置 → 插件 → 权限与功能 中开启）")
+                val raw = argStr("path").trim()
+                if (raw.isEmpty()) return err("缺少参数 path")
+                val root = File(context.filesDir, "plugin-files").canonicalFile
+                val f = runCatching { File(raw).canonicalFile }.getOrNull()
+                    ?: return err("path 不合法")
+                if (!File(raw).isAbsolute || !f.path.startsWith(root.path + File.separator)) {
+                    return err("只能安装插件私有目录（files 的 ~/）下生成的 zip")
+                }
+                if (!f.isFile) return err("文件不存在：${f.absolutePath}")
+                val host = appHost ?: return err("应用宿主未就绪")
+                host.handlePluginHost(method, argsJson)
+            }
             method == "tools.call" -> {
                 if (!allowed("tools")) return err("未授予 tools 权限")
                 val host = appHost ?: return err("应用宿主未就绪")
@@ -965,6 +979,7 @@ class PluginManager(private val context: Context) {
                     method.startsWith("sessions.") -> "sessions"
                     method.startsWith("tools.") -> "tools"
                     method.startsWith("ui.") -> "ui"
+                    method.startsWith("plugins.") -> "plugins"
                     method.startsWith("app.") -> ""
                     else -> ""
                 }

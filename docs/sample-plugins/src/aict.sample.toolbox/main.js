@@ -1,7 +1,7 @@
 // AICT 插件示例：文字工具箱
 // 注意：脚本在每次工具/钩子/面板调用时都会重新执行，不要在顶层保存跨调用状态；请用 ctx.storage。
 
-Aict.registerTool({
+AICT.registerTool({
   id: "word_count",
   title: "字数统计",
   description: "统计一段文本的字符数、去空白字符数、单词数与行数；适合需要精确字数统计的场景。",
@@ -26,7 +26,7 @@ Aict.registerTool({
   }
 });
 
-Aict.registerTool({
+AICT.registerTool({
   id: "text_transform",
   title: "文本转换",
   description: "按参数转换文本：op 支持 upper（大写）、lower（小写）、reverse（反转）、trim（去首尾空白）；不传 op 时按插件配置决定。",
@@ -52,20 +52,20 @@ Aict.registerTool({
   }
 });
 
-Aict.registerHook("beforeRequest", function (ctx) {
+AICT.registerHook("beforeRequest", function (ctx) {
   var prefix = String(ctx.config.prefix || "").trim();
   if (!prefix) return null;
   return { systemPromptAppend: prefix + "（插件工作模式：" + String(ctx.config.mode || "简洁") + "）" };
 });
 
-Aict.registerHook("afterTool", function (ctx) {
+AICT.registerHook("afterTool", function (ctx) {
   if (ctx.tool && ctx.tool.indexOf("_word_count") >= 0) {
     return { result: String(ctx.result) + "\n[文字工具箱] 统计结果已记录到插件面板。" };
   }
   return null;
 });
 
-Aict.registerPanelHandler("stats", function (action, data, ctx) {
+AICT.registerPanelHandler("stats", function (action, data, ctx) {
   if (action === "get_last") {
     return {
       last: ctx.storage.get("last_text") || "",
@@ -82,7 +82,7 @@ Aict.registerPanelHandler("stats", function (action, data, ctx) {
 
 
 // V4 示例：聊天输入栏动作按钮（placement: "chat" 显示在对话输入栏上方；其它值显示在插件详情）
-Aict.registerAction({
+AICT.registerAction({
   id: "cheatsheet",
   title: "字数小抄",
   description: "在聊天栏显示一个快捷按钮，点击后提示 word_count / text_transform 的用法",
@@ -94,7 +94,7 @@ Aict.registerAction({
 });
 
 // V4 示例：主题预设（插件详情页可一键应用主色到应用主题）
-Aict.registerTheme({
+AICT.registerTheme({
   id: "toolbox_indigo",
   name: "工具靛蓝",
   primary: "#3949AB",

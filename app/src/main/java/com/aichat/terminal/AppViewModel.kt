@@ -589,7 +589,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         put("error", message)
     }.toString()
 
-    /** 插件宿主 API（JS Aict.host / DEX host.call）：应用设置、提供商、搜索、会话、工具与界面主题。 */
+    /** 插件宿主 API（JS AICT.host / DEX host.call）：应用设置、提供商、搜索、会话、工具与界面主题。 */
     private fun handlePluginHostApi(method: String, argsJson: String): String {
         return try {
             val args = runCatching { pluginJson.parseToJsonElement(argsJson).jsonObject }
@@ -601,7 +601,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "3.2.0")
+                        put("versionName", "4.0.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -872,6 +872,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         pluginHostOk(JsonPrimitive(result.resultText))
                     }
+                }
+                "plugins.list" -> {
+                    val arr = buildJsonArray {
+                        _state.value.plugins.forEach { info ->
+                            add(buildJsonObject {
+                                put("id", info.id)
+                                put("name", info.manifest.name)
+                                put("version", info.manifest.version)
+                                put("runtime", info.manifest.runtime)
+                                put("enabled", info.enabled)
+                                put("error", info.error ?: "")
+                            })
+                        }
+                    }
+                    pluginHostOk(arr)
+                }
+                "plugins.install" -> {
+                    val raw = str("path").trim()
+                    if (raw.isEmpty()) return pluginHostErr("缺少参数 path")
+                    val f = File(raw)
+                    if (!f.isFile) return pluginHostErr("文件不存在：${f.absolutePath}")
+                    if (f.length() > PluginManager.MAX_ZIP_BYTES) {
+                        return pluginHostErr("zip 超过 ${PluginManager.MAX_ZIP_BYTES / 1024 / 1024} MB 上限")
+                    }
+                    val bytes = f.readBytes()
+                    val manifest = pluginManager.inspectZip(bytes).getOrElse {
+                        return pluginHostErr("插件包校验失败：${it.message ?: "格式不正确"}")
+                    }
+                    _state.update { it.copy(pendingPluginInstall = PendingPluginInstall(manifest, bytes)) }
+                    pluginHostOk(buildJsonObject {
+                        put("status", "pending_confirmation")
+                        put("message", "已弹出插件安装确认对话框，需要用户在应用中点击同意后才会安装")
+                        put("manifest", buildJsonObject {
+                            put("id", manifest.id)
+                            put("name", manifest.name)
+                            put("version", manifest.version)
+                            put("runtime", manifest.runtime)
+                            put("permissions", buildJsonArray {
+                                manifest.permissions.forEach { add(JsonPrimitive(it)) }
+                            })
+                        })
+                    })
                 }
                 "ui.setThemeColor" -> {
                     val raw = str("color").trim()

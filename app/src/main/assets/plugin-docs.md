@@ -77,8 +77,8 @@ my-plugin.zip
 
 ## 3. 权限与信任模型
 
-- JS 脚本运行在 Rhino 沙箱：`ClassShutter` 拒绝所有 Java 类，`WrapFactory` 不暴露宿主对象，无文件/网络/Java 访问；只有宿主注入的 `Aict` API 可用。
-- `ctx.http` / `AictPanel.call → 插件 JS → ctx.http` / `Aict.http` 的请求由 **network 权限** 与 `networkDomains` 共同控制：未授予 `network` 权限直接拒绝；已授予且 `networkDomains` 为空或包含 `"*"` 时无任何域名限制；`networkDomains` 非空且不含 `"*"` 时按白名单（精确域名或 `*.domain`）过滤。
+- JS 脚本运行在 Rhino 沙箱：`ClassShutter` 拒绝所有 Java 类，`WrapFactory` 不暴露宿主对象，无文件/网络/Java 访问；只有宿主注入的 `AICT` API 可用。
+- `ctx.http` / `AictPanel.call → 插件 JS → ctx.http` / `AICT.http` 的请求由 **network 权限** 与 `networkDomains` 共同控制：未授予 `network` 权限直接拒绝；已授予且 `networkDomains` 为空或包含 `"*"` 时无任何域名限制；`networkDomains` 非空且不含 `"*"` 时按白名单（精确域名或 `*.domain`）过滤。
 - 插件私有存储位于应用私有 SharedPreferences，按插件 id 隔离；卸载时清除。
 - HTML 面板在 WebView 中运行，应用层已禁止其直接联网（`blockNetworkLoads`），外部跳转也会被拦截；需要网络时必须经 `AictPanel.call` 调用插件处理器，再走 `ctx.http` 白名单。
 - **DEX 插件没有沙箱**：可访问应用进程内一切数据、绕过白名单、导致崩溃。只安装完全可信的 DEX 插件。
@@ -88,7 +88,7 @@ my-plugin.zip
 
 ## 4. JS 插件 API（`runtime: "js"`）
 
-入口脚本会被注入一个全局对象 `Aict` 和 `console`。脚本会在每次调用时**重新执行**（describe 一次 + 每次工具/钩子/面板调用一次），因此：
+入口脚本会被注入一个全局对象 `AICT`（旧插件仍可使用兼容别名 `Aict`）和 `console`。脚本会在每次调用时**重新执行**（describe 一次 + 每次工具/钩子/面板调用一次），因此：
 
 - 顶层只做注册声明，**不要依赖跨调用全局变量**；持久化请用 `ctx.storage` 或后端服务。
 - 顶层可以定义工具/钩子所需的辅助函数。
@@ -97,7 +97,7 @@ my-plugin.zip
 ### 4.1 注册工具
 
 ```js
-Aict.registerTool({
+AICT.registerTool({
   id: "word_count",                       // 插件内唯一；暴露给模型的工具名为 plugin_<插件id>_<id>
   title: "字数统计",
   description: "统计文本的字符数、去空白字符数、单词数与行数。",
@@ -158,7 +158,7 @@ if (res.ok && res.status === 200) {
 ### 4.2 注册提供商预设
 
 ```js
-Aict.registerProvider({
+AICT.registerProvider({
   id: "myapi",
   name: "我的兼容服务",
   protocol: "openai-chat",                // openai-chat / openai-responses / anthropic
@@ -172,7 +172,7 @@ Aict.registerProvider({
 ```
 
 - 安装并启用后，插件提供商自动出现在「提供商」页，id 为 `plugin_<插件id>_<预设id>`，`pluginId` 字段标明来源；可像普通提供商一样编辑 Base URL / 模型 / 填 API Key（Key 同样加密保存）。
-- `protocol` 可以是内置的 `openai-chat` / `openai-responses` / `anthropic`，也可以是 **`plugin:<协议id>`** 使用插件通过 `Aict.registerProtocol` 注册的自定义协议（见 4.6 节）。
+- `protocol` 可以是内置的 `openai-chat` / `openai-responses` / `anthropic`，也可以是 **`plugin:<协议id>`** 使用插件通过 `AICT.registerProtocol` 注册的自定义协议（见 4.6 节）。
 - 可选模型字段：`vision`、`pdf`、`audio`、`video`、`reasoning`、`contextWindow`、`maxOutput`、`params`（原始参数 JSON 字符串，默认 `"{}"`）。
 - 禁用或卸载插件时，它注册的提供商会自动移除（API Key 仍保留在加密存储中，重新启用后继续可用）。
 
@@ -185,7 +185,7 @@ Aict.registerProvider({
 每次用户提问开始生成时调用一次（在工具说明之后、联网搜索上下文之前拼接）。
 
 ```js
-Aict.registerHook("beforeRequest", function (ctx) {
+AICT.registerHook("beforeRequest", function (ctx) {
   // ctx: { sessionId, providerId, modelId, providerName, userText, lastUserText,
   //        messageCount, systemPrompt, config }
   var prefix = String(ctx.config.apiPrefix || "");
@@ -204,7 +204,7 @@ Aict.registerHook("beforeRequest", function (ctx) {
 每次顶层工具调用成功返回后、把结果发回模型前调用（`reply` 除外；`run_js` 内通过 SDK 的子调用不单独触发，统一作用于 `run_js` 的结果）。
 
 ```js
-Aict.registerHook("afterTool", function (ctx) {
+AICT.registerHook("afterTool", function (ctx) {
   // ctx: { tool, args, result, config }
   if (ctx.tool === "word_count") {
     return { result: String(ctx.result) + "\n[插件] 统计完成" };
@@ -235,7 +235,7 @@ AictPanel.notify("提示文字");
 插件脚本侧为每个面板注册处理器：
 
 ```js
-Aict.registerPanelHandler("stats", function (action, data, ctx) {
+AICT.registerPanelHandler("stats", function (action, data, ctx) {
   // action: 字符串；data: 面板 JSON.parse 后传入的对象；ctx 同工具 ctx
   if (action === "get_last") {
     return { last: ctx.storage.get("last_text") || "", config: ctx.config };
@@ -251,10 +251,10 @@ Aict.registerPanelHandler("stats", function (action, data, ctx) {
 
 ### 4.6 自定义协议适配器（`providers` 权限）
 
-`Aict.registerProtocol` 注册一个完整的模型协议适配器，之后用 `protocol: "plugin:<协议id>"` 的提供商预设即可像内置 OpenAI/Anthropic 协议一样参与正常对话、流式输出、工具调用与用量统计。
+`AICT.registerProtocol` 注册一个完整的模型协议适配器，之后用 `protocol: "plugin:<协议id>"` 的提供商预设即可像内置 OpenAI/Anthropic 协议一样参与正常对话、流式输出、工具调用与用量统计。
 
 ```js
-Aict.registerProtocol({
+AICT.registerProtocol({
   id: "my-proto",
   name: "我的自定义协议",
   description: "任意厂商接口适配",
@@ -360,7 +360,7 @@ public interface DexPluginHost {
 }
 ```
 
-`host.call(method, argsJson)` 与 JS 的 `Aict.host(method, args)` 完全等价（同样的方法名、参数与 `{"ok":true,"result":...}` 返回信封），因此 DEX 插件也能使用设置/会话/提供商/搜索/工具/文件/界面等全部宿主 API；`registerProtocol` / `registerAction` / `registerTheme` 对应 `Aict.registerProtocol` / `registerAction` / `registerTheme`，之后 `onInvoke("protocol","<协议id>/<action>",payload)`、`onInvoke("action",actionId,ctxJson)` 与 panel 一样被分发。
+`host.call(method, argsJson)` 与 JS 的 `AICT.host(method, args)` 完全等价（同样的方法名、参数与 `{"ok":true,"result":...}` 返回信封），因此 DEX 插件也能使用设置/会话/提供商/搜索/工具/文件/界面等全部宿主 API；`registerProtocol` / `registerAction` / `registerTheme` 对应 `AICT.registerProtocol` / `registerAction` / `registerTheme`，之后 `onInvoke("protocol","<协议id>/<action>",payload)`、`onInvoke("action",actionId,ctxJson)` 与 panel 一样被分发。
 
 ### 5.2 示例插件
 
@@ -445,7 +445,7 @@ zip -j my-plugin.zip plugin.json out/dex/classes.dex
 仓库 `docs/sample-plugins/src/aict.sample.toolbox/` 内含本示例源码，打包好的 zip 同时预置在应用 `assets/sample-plugins/` 中，可直接在插件页一键安装。
 
 ```js
-Aict.registerTool({
+AICT.registerTool({
   id: "word_count",
   title: "字数统计",
   description: "统计一段文本的字符数、去空白字符数、单词数与行数。",
@@ -468,19 +468,19 @@ Aict.registerTool({
   }
 });
 
-Aict.registerHook("beforeRequest", function (ctx) {
+AICT.registerHook("beforeRequest", function (ctx) {
   var prefix = String(ctx.config.prefix || "");
   return prefix ? { systemPromptAppend: prefix } : null;
 });
 
-Aict.registerHook("afterTool", function (ctx) {
+AICT.registerHook("afterTool", function (ctx) {
   if (ctx.tool === "word_count") {
     return { result: String(ctx.result) + "\n[工具箱] 统计完成" };
   }
   return null;
 });
 
-Aict.registerPanelHandler("stats", function (action, data, ctx) {
+AICT.registerPanelHandler("stats", function (action, data, ctx) {
   if (action === "get_last") {
     return { last: ctx.storage.get("last_text") || "", prefix: ctx.config.prefix || "" };
   }
@@ -511,21 +511,21 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 3.2.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.0.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 
 
 ---
 
-## 9. V4：全权限、全组件扩展接口与权限矩阵（3.2.0）
+## 9. V4：全权限、全组件扩展接口与权限矩阵（4.0.0）
 
 ### 9.1 权限清单与默认规则
 
 | 权限 key | 作用 | 未显式覆盖时的默认值 |
 | --- | --- | --- |
-| `network` | `ctx.http` / `Aict.host("http")` / 面板经插件请求网络；`networkDomains` 为空或含 `*` 时无域名限制 | 清单声明 `network`/`http` 或 `networkDomains` 非空 |
-| `filesystem` | `ctx.files` / `Aict.files` 读写任意文件（相对路径落在插件私有目录 `filesDir/plugin-files/<插件id>/`，绝对路径以应用进程权限访问） | 清单声明 `filesystem`/`files` |
+| `network` | `ctx.http` / `AICT.host("http")` / 面板经插件请求网络；`networkDomains` 为空或含 `*` 时无域名限制 | 清单声明 `network`/`http` 或 `networkDomains` 非空 |
+| `filesystem` | `ctx.files` / `AICT.files` 读写任意文件（相对路径落在插件私有目录 `filesDir/plugin-files/<插件id>/`，绝对路径以应用进程权限访问） | 清单声明 `filesystem`/`files` |
 | `java` | JS 的 Rhino Java/Android 互操作：脚本可直接使用 `java.*`、`javax.*`、`Packages`、`new java.io.File(...)`，以及注入的 `__aict_android_context`（Android Context）、`__aict_app`（AppViewModel 实例）、`__aict_plugin_manager` | 清单声明 `java` |
 | `tools` | 注册工具并被模型 / `run_js` SDK 调用；使用 `tools.call` 调用任意内置/插件工具 | 清单声明 `tools`/`tool` |
 | `providers` | 注册提供商预设、执行自定义协议适配器、通过宿主 API 读写提供商与 API Key | 清单声明 `providers`/`provider` |
@@ -536,6 +536,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 | `ui` | HTML 面板、聊天栏/详情动作按钮、主题预设、`ui.notify` / `ui.setThemeColor` | 清单声明 `ui` 或含 panels |
 | `storage` | `ctx.storage` 私有键值存储（面板 `AictPanel.storage*` 同样受控） | 默认开启（兼容旧插件） |
 | `core` | 核心行为覆盖类扩展（generateTitle 钩子、beforeTool 替换内置工具等） | 清单声明 `core` |
+| `plugins` | 列出已安装插件、通过 `plugins.install` 暂存并请求安装新的插件 zip（安装前仍弹出确认对话框） | 清单声明 `plugins` |
 | `dex` | DEX 原生插件加载；关闭后 DEX 插件运行时不会加载 | `runtime=dex` 时默认开启 |
 
 - `plugin.json` 的 `permissions` 写 `"*"` 表示请求并默认授予全部权限。
@@ -551,7 +552,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
   - `__aict_plugin_manager`：`PluginManager` 实例。
 - 示例：
   ```js
-  Aict.registerTool({
+  AICT.registerTool({
     id: "java_demo", title: "Java 互操作", description: "演示直接用 Java 写文件",
     parameters: { type: "object", properties: {} },
     run: function (args, ctx) {
@@ -566,9 +567,9 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 - 该权限等同在应用进程内执行任意 Java 代码，风险最高；关闭后该脚本立即无法访问任何 Java 类。
 - 超时（指令计数）仍然生效，但阻塞式 Java 调用无法被强制中断。
 
-### 9.3 宿主 API（JS `Aict.host` / `ctx` 与 DEX `host.call` 通用）
+### 9.3 宿主 API（JS `AICT.host` / `ctx` 与 DEX `host.call` 通用）
 
-JS 中既可 `Aict.host(method, args)`，也可使用封装好的命名空间；DEX 调用 `host.call(method, argsJson)`，返回同样的 `{"ok":true,"result":...}` JSON 信封（失败 `{"ok":false,"error":"..."}`）。JS 封装会在 `ok=false` 时抛出 `Error`。
+JS 中既可 `AICT.host(method, args)`，也可使用封装好的命名空间；DEX 调用 `host.call(method, argsJson)`，返回同样的 `{"ok":true,"result":...}` JSON 信封（失败 `{"ok":false,"error":"..."}`）。JS 封装会在 `ok=false` 时抛出 `Error`。
 
 | 方法 | 参数 | 返回 | 所需权限 |
 | --- | --- | --- | --- |
@@ -596,10 +597,12 @@ JS 中既可 `Aict.host(method, args)`，也可使用封装好的命名空间；
 | `files.stat` | `{path}` | `{path,name,isDir,isFile,size,lastModified}` | `filesystem` |
 | `ui.notify` | `{message}` | `{}`（应用内提示） | `ui` |
 | `ui.setThemeColor` | `{color:"#RRGGBB"}` | 颜色字符串（写入自定义主色） | `ui` |
+| `plugins.list` | `{}` | `[{id,name,version,runtime,enabled,error}]` | `plugins` |
+| `plugins.install` | `{path}`（仅限 `filesDir/plugin-files/` 下的 zip，即插件 `ctx.files` 的 `~/` 目录） | `{status:"pending_confirmation",message,manifest:{id,name,version,runtime,permissions}}`；校验清单并弹出应用内安装确认框，用户点同意后才真正安装 | `plugins` |
 
 JS 命名空间示例：
 ```js
-Aict.registerTool({
+AICT.registerTool({
   id: "night_mode", title: "切换深色", description: "把应用切到深色主题",
   parameters: { type: "object", properties: {} },
   run: function (args, ctx) {
@@ -615,17 +618,17 @@ Aict.registerTool({
 
 | 扩展点 | 注册方式 | 执行入口 / 权限 | 说明 |
 | --- | --- | --- | --- |
-| 工具 | `Aict.registerTool(...)` | `plugin_<插件>_<id>`；`tools` + 功能开关 | 自动进入会话工具列表与 `run_js` 的 `aict.call` |
-| 提供商预设 | `Aict.registerProvider(...)` | `providers` + 功能开关 | `protocol:"plugin:<协议id>"` 使用自定义协议 |
-| 自定义协议 | `Aict.registerProtocol({id,name,description,buildRequest,onEvent,onResponse})` | `providers` + 协议功能开关 | 见 4.6 |
-| `beforeRequest` 钩子 | `Aict.registerHook("beforeRequest", fn)` | `hooks` + 钩子开关 | 返回字符串 = 追加提示词；返回对象：`{systemPromptAppend?, systemPrompt?(替换), params?(合并进模型参数，仅本次提问)}` |
-| `beforeTool` 钩子 | `Aict.registerHook("beforeTool", fn)` | `hooks` + 钩子开关 | ctx `{tool,args,config}`；返回 `{args:{...}}` 改写参数；返回 `{skip:true,result:"..."}` 跳过执行并直接返回结果（可拦截/替换任意内置工具） |
-| `afterTool` 钩子 | `Aict.registerHook("afterTool", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{result:"..."}` 改写工具回传结果 |
-| `generateTitle` 钩子 | `Aict.registerHook("generateTitle", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{title:"..."}` 直接作为会话标题（无需 API Key，覆盖内置标题生成） |
-| 事件钩子 | `Aict.registerHook(event, fn)` | `hooks` + 钩子开关 | 已触发事件：`onUserMessage`、`onReply`、`onSessionCreate`、`onSessionDelete`；也可注册自定义事件名，通过宿主 `Aict.host` 无内置触发。事件只观察不阻断 |
-| HTML 面板 | `panels` + `Aict.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
-| 动作按钮 | `Aict.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
-| 主题预设 | `Aict.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
+| 工具 | `AICT.registerTool(...)` | `plugin_<插件>_<id>`；`tools` + 功能开关 | 自动进入会话工具列表与 `run_js` 的 `aict.call` |
+| 提供商预设 | `AICT.registerProvider(...)` | `providers` + 功能开关 | `protocol:"plugin:<协议id>"` 使用自定义协议 |
+| 自定义协议 | `AICT.registerProtocol({id,name,description,buildRequest,onEvent,onResponse})` | `providers` + 协议功能开关 | 见 4.6 |
+| `beforeRequest` 钩子 | `AICT.registerHook("beforeRequest", fn)` | `hooks` + 钩子开关 | 返回字符串 = 追加提示词；返回对象：`{systemPromptAppend?, systemPrompt?(替换), params?(合并进模型参数，仅本次提问)}` |
+| `beforeTool` 钩子 | `AICT.registerHook("beforeTool", fn)` | `hooks` + 钩子开关 | ctx `{tool,args,config}`；返回 `{args:{...}}` 改写参数；返回 `{skip:true,result:"..."}` 跳过执行并直接返回结果（可拦截/替换任意内置工具） |
+| `afterTool` 钩子 | `AICT.registerHook("afterTool", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{result:"..."}` 改写工具回传结果 |
+| `generateTitle` 钩子 | `AICT.registerHook("generateTitle", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{title:"..."}` 直接作为会话标题（无需 API Key，覆盖内置标题生成） |
+| 事件钩子 | `AICT.registerHook(event, fn)` | `hooks` + 钩子开关 | 已触发事件：`onUserMessage`、`onReply`、`onSessionCreate`、`onSessionDelete`；也可注册自定义事件名，通过宿主 `AICT.host` 无内置触发。事件只观察不阻断 |
+| HTML 面板 | `panels` + `AICT.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
+| 动作按钮 | `AICT.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
+| 主题预设 | `AICT.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
 | DEX 原生扩展 | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API |
 
 ### 9.5 权限与功能矩阵界面
@@ -633,6 +636,6 @@ Aict.registerTool({
 **设置 → 插件 → 权限与功能管理**（或在插件详情点击“逐项开关权限与功能”）：
 
 - 每个插件一张卡片：启用总开关；
-- **权限**：13 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
+- **权限**：14 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、插件管理、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
 - **功能开关**：按类别列出该插件注册的每个工具、工作流钩子、面板、提供商预设、自定义协议、界面动作与主题，逐项开关；
 - 所有开关立即持久化到 `installed.json` 并即时影响运行中的调用；`java`/`dex` 变化会重新加载插件运行时。

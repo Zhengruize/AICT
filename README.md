@@ -1,9 +1,9 @@
-# AI Chat Terminal（Aict）
+# AI Chat Terminal（AICT）
 
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **3.2.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -101,28 +101,31 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - 工具执行记录随消息持久化：来源卡片、图表 / 流程图 / SVG 预览卡片、view-assets 缩略图、草稿工作流记录；导出 / 导入会一并保留
 - `view-assets` 图像回传：Chat / Responses 在工具结果后追加一条图片 user 消息；Anthropic 直接放入 `tool_result` 的 content 数组
 
-### 插件系统（V3.1）
+### 插件系统（V3.1 起，V4 完善）
 - **设置 → 插件管理**：从文件选择 `.zip` 插件包导入；安装前弹出确认对话框，列出插件声明的权限、网络白名单、配置项、面板与运行方式（DEX 有单独高风险红色提示）；支持启用/停用、插件详情、配置表单、日志、HTML 面板与卸载
 - **插件包格式**：`plugin.json`（schemaVersion / id / name / version / author / description / runtime / entry / permissions / networkDomains / settings / panels）+ JS 入口（`main.js`）或 `classes.dex` + 可选 HTML 面板与本地资源；支持单层顶层文件夹自动剥离
   - 安全限制：zip ≤ 25 MB、解压 ≤ 40 MB、单文件 ≤ 16 MB、≤ 400 条目；拒绝 `..` / 绝对路径 / 盘符逃逸；校验 id、入口文件、面板文件、DEX 类名
-- **JS 插件（推荐，Rhino 沙箱）**：通过全局 `Aict` 注册——
-  - **工具**：`Aict.registerTool({id, title, description, parameters, run(args, ctx)})`，暴露给模型的工具名为 `plugin_<插件id>_<工具id>`；插件工具在非「仅 JS」模式直接下发，在所有允许 JS 的模式下可在 `run_js` 内用 `aict.call(工具名, 参数)` 调用；工具结果同样经过 `afterTool` 钩子再回传模型
-  - **提供商预设**：`Aict.registerProvider({id, name, protocol, baseUrl, headers?, models})`，自动出现在「提供商」页（id 为 `plugin_<插件id>_<预设id>`，`pluginId` 标明来源），可正常配置 API Key、编辑模型
+- **JS 插件（推荐，Rhino 沙箱）**：通过全局 `AICT` 注册——
+  - **工具**：`AICT.registerTool({id, title, description, parameters, run(args, ctx)})`，暴露给模型的工具名为 `plugin_<插件id>_<工具id>`；插件工具在非「仅 JS」模式直接下发，在所有允许 JS 的模式下可在 `run_js` 内用 `aict.call(工具名, 参数)` 调用；工具结果同样经过 `afterTool` 钩子再回传模型
+  - **提供商预设**：`AICT.registerProvider({id, name, protocol, baseUrl, headers?, models})`，自动出现在「提供商」页（id 为 `plugin_<插件id>_<预设id>`，`pluginId` 标明来源），可正常配置 API Key、编辑模型
   - **工作流钩子**：`beforeRequest`（每次提问前返回字符串或 `{systemPromptAppend}` 追加系统提示词）与 `afterTool`（工具结果回传前返回字符串或 `{result}` 改写；`reply` 除外）
   - **声明式配置**：`settings` 支持 `text / textarea / password / switch / number / select`，应用原生渲染表单；插件通过 `ctx.config` 获取（switch→布尔、number→数字）
   - **宿主能力**：`ctx.http` 同步 HTTP（仅限 `networkDomains` 精确域名或 `*.domain` 白名单；返回 `{ok,status,body,headers}` / `{ok:false,error}`）、`ctx.storage` 插件私有键值存储、`ctx.log`、`ctx.notify`
   - **HTML 面板**：面板 HTML 在应用内 WebView 打开，通过 `window.AictPanel`（getConfig / storage / call / log / notify）与插件交互；WebView 禁止直接联网与外跳，网络必须经 `AictPanel.call → 插件处理器 → ctx.http` 白名单
 - **DEX 插件（实验，高风险）**：`DexClassLoader` 加载 `classes.dex`，入口类实现 `:plugin-sdk` 模块的 `AictDexPlugin`（`onRegister(DexPluginHost)` + `onInvoke(type, id, payloadJson)` + `onUnload`），可注册工具 / 提供商 / 钩子并使用配置、存储、HTTP 白名单与日志；在应用进程内运行，无沙箱隔离与超时保护（仅有调用超时），只应安装可信来源
-- **V3.2 全权限与全组件开放**：
-  - **权限矩阵**：设置 → 插件 → 权限与功能管理（一个界面按插件逐项开关）——13 个权限（network / filesystem / java / tools / providers / hooks / sessions / settings / search / ui / storage / core / dex）+ 每个工具 / 钩子 / 面板 / 提供商预设 / 自定义协议 / 界面动作 / 主题预设的独立开关；关闭立即生效，可恢复清单默认；显式开关优先于清单默认，未声明的权限也可手动授予
+- **V4 全权限与全组件开放**：
+  - **权限矩阵**：设置 → 插件 → 权限与功能管理（一个界面按插件逐项开关）——14 个权限（network / filesystem / java / tools / providers / hooks / sessions / settings / search / ui / storage / core / plugins / dex）+ 每个工具 / 钩子 / 面板 / 提供商预设 / 自定义协议 / 界面动作 / 主题预设的独立开关；关闭立即生效，可恢复清单默认；显式开关优先于清单默认，未声明的权限也可手动授予
   - **JS Java 互操作**：清单声明 `"*"` 或 `java` 且权限开启后，移除 Rhino ClassShutter/WrapFactory 限制，脚本可直接使用 `java.*`、`Packages`，并注入 `__aict_android_context` / `__aict_app` / `__aict_plugin_manager`；关闭即回到沙箱
-  - **宿主 API**：`Aict.host(method, args)`（DEX 为 `host.call(method, argsJson)`）统一提供 `app.info`、`settings.get/update`、`providers.*`（含 API Key）、`search.*`、`sessions.*`（读/建/改/删完整会话）、`tools.list/call`（调用任意内置与插件工具）、`files.*`（文本/Base64 读写、追加、列表、stat、删除、mkdirs，相对路径落在插件私有目录）、`ui.notify/setThemeColor`；JS `ctx` 同时暴露这些命名空间
+  - **宿主 API**：`AICT.host(method, args)`（DEX 为 `host.call(method, argsJson)`）统一提供 `app.info`、`settings.get/update`、`providers.*`（含 API Key）、`search.*`、`sessions.*`（读/建/改/删完整会话）、`tools.list/call`（调用任意内置与插件工具）、`files.*`（文本/Base64 读写、追加、列表、stat、删除、mkdirs，相对路径落在插件私有目录）、`ui.notify/setThemeColor`、`plugins.list/install`（列出插件、请求安装新插件并弹出确认框）；JS `ctx` 同时暴露这些命名空间
   - **网络/文件全面开放**：授予 network 且 `networkDomains` 为空或 `*` 时无域名限制；`filesystem` 权限可读写绝对路径；关闭权限即拒绝
-  - **自定义协议适配器**：`Aict.registerProtocol({id,name,buildRequest,onEvent,onResponse})` + 提供商 `protocol:"plugin:<id>"`，宿主负责 OkHttp 发包与 SSE 逐行回调，插件解析任意厂商协议为 text / reasoning / usage / toolCalls / done / error 事件；支持跨事件 state 与工具调用
+  - **自定义协议适配器**：`AICT.registerProtocol({id,name,buildRequest,onEvent,onResponse})` + 提供商 `protocol:"plugin:<id>"`，宿主负责 OkHttp 发包与 SSE 逐行回调，插件解析任意厂商协议为 text / reasoning / usage / toolCalls / done / error 事件；支持跨事件 state 与工具调用
   - **钩子/核心覆盖**：`beforeRequest` 支持追加或完全替换系统提示词并合并模型 `params`；新增 `beforeTool`（改写参数或 `skip:true` 直接替换结果，可拦截/替换任意内置工具）、`generateTitle`（无需 API Key 接管标题生成）；事件钩子 `onUserMessage` / `onReply` / `onSessionCreate` / `onSessionDelete`
-  - **界面扩展**：`Aict.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`Aict.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
+  - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V4 插件安装 API 与命名统一**：
+  - 新增 `plugins` 权限与宿主 API `plugins.list` / `plugins.install`：`install` 只接受插件私有目录（`~/`，即 `filesDir/plugin-files/`）内的 zip，校验清单后弹出全局安装确认对话框（任何页面都会弹出），用户点「同意并安装」才真正安装；权限矩阵可随时关闭
+  - JS 全局对象统一为 `AICT`（`AICT.registerTool` 等），旧 `Aict` 作为兼容别名继续可用；面向用户的名称与文档统一写作 AICT
 - **内置示例插件**（插件页一键安装，源码见 `docs/sample-plugins/src/`）：文字工具箱（2 个工具 + 2 个钩子 + 配置 + HTML 面板）、提供商预设示例、DEX 示例（`shout` 工具 + `beforeRequest` 钩子，构建产物 `classes.dex`）
 
 ### 界面
@@ -216,7 +219,8 @@ AIChatTerminal/
 | `PluginToolingTest` | 3 | 插件工具在「两者 / 仅 JS / 仅一般」三种调用方式下的直接下发与 SDK 集合、`aict.call` 提示词 |
 | `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 一键安装内置示例文字工具箱 zip → 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
 | `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装示例插件 → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
-| `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（13 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
+| `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（14 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
+| `PluginHostInstallTest`（Robolectric） | 1 | `plugins` 权限默认规则（未声明不授予、声明后授予、权限矩阵关闭立即拒绝）、`plugins.install` 仅允许插件私有目录内的 zip、文件不存在/越权路径报错且不触达宿主、合法 zip 经宿主信封返回 |
 
 ---
 

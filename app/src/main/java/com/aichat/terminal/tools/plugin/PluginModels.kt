@@ -174,7 +174,7 @@ data class PluginInfo(
 /** 权限矩阵中的全部权限 key（顺序即界面顺序）。 */
 val PLUGIN_PERMISSION_KEYS: List<String> = listOf(
     "network", "filesystem", "java", "tools", "providers", "hooks",
-    "sessions", "settings", "search", "ui", "storage", "core", "dex",
+    "sessions", "settings", "search", "ui", "storage", "core", "plugins", "dex",
 )
 
 fun pluginPermissionTitle(key: String): String = when (key) {
@@ -190,6 +190,7 @@ fun pluginPermissionTitle(key: String): String = when (key) {
     "ui" -> "界面扩展"
     "storage" -> "插件私有存储"
     "core" -> "核心功能覆盖"
+    "plugins" -> "插件管理"
     "dex" -> "DEX 原生代码"
     else -> key
 }
@@ -207,6 +208,7 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     "ui" -> "HTML 面板、聊天/设置动作按钮、主题扩展"
     "storage" -> "读写插件私有键值存储（ctx.storage）"
     "core" -> "覆盖核心行为（标题生成、Markdown 文本钩子等）"
+    "plugins" -> "列出已安装插件、暂存并通过安装确认对话框导入新的插件 zip（安装仍需用户点确认）"
     "dex" -> "加载并运行 DEX 原生代码（关闭后 DEX 插件停用）"
     else -> key
 }
@@ -230,6 +232,7 @@ fun pluginPermissionLabel(raw: String): String {
         "settings" -> "读取与修改应用设置$suffix"
         "search" -> "管理搜索服务$suffix"
         "core" -> "覆盖核心行为$suffix"
+        "plugins" -> "管理插件：列出已安装插件并请求安装新插件（会弹出确认框）$suffix"
         "filesystem", "files" -> "读写文件$suffix"
         "java" -> "直接访问 Java / Android 类与宿主对象（极高风险）$suffix"
         "*" -> "请求全部权限（网络、文件、Java、界面、会话、设置、核心扩展等）$suffix"
@@ -260,6 +263,7 @@ fun PluginManifest.defaultPermissionGranted(key: String): Boolean {
         "search" -> "search" in declared
         "ui" -> "ui" in declared || panels.isNotEmpty()
         "core" -> "core" in declared
+        "plugins" -> "plugins" in declared
         "dex" -> runtime.trim().lowercase() == "dex"
         else -> k in declared
     }

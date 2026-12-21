@@ -199,9 +199,6 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
         }
     }
 
-    state.pendingPluginInstall?.let { pending ->
-        PluginInstallConfirmDialog(pending, onCancel = { vm.cancelPluginInstall() }, onConfirm = { vm.confirmPluginInstall() })
-    }
 }
 
 @Composable
@@ -322,7 +319,7 @@ private fun PluginSummaryCard(info: PluginInfo, vm: AppViewModel) {
 }
 
 @Composable
-private fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Unit, onConfirm: () -> Unit) {
+fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val m = pending.manifest
     val dex = m.runtime == "dex"
     AlertDialog(

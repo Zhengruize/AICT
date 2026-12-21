@@ -77,7 +77,7 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 Column {
                     Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "版本 3.2.0 · 包名 com.aichat.terminal",
+                        "版本 4.0.0 · 包名 com.aichat.terminal",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -111,9 +111,10 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 AboutLine("设置 → 插件管理：导入 .zip 插件包（plugin.json + JS 或 classes.dex + 可选 HTML 面板），安装前展示声明权限并要求确认")
                 AboutLine("JS 插件运行在 Rhino 沙箱：可注册工具、提供商预设、beforeRequest / afterTool 工作流钩子、声明式配置表单与 HTML 面板；网络请求仅限 networkDomains 白名单")
                 AboutLine("DEX 插件（实验/高风险）：DexClassLoader 加载 classes.dex，实现 AictDexPlugin 接口，在应用进程内运行原生代码、无沙箱隔离")
+                AboutLine("V4：新增 plugins 权限与 plugins.list / plugins.install 宿主 API，插件可请求安装新插件并弹出应用内确认框（仍需用户同意）；JS 全局对象统一为 AICT（兼容别名 Aict）")
                 AboutLine("插件开发文档：设置 → 插件管理 → 开发文档；仓库 docs/PLUGINS.md 与 plugin-sdk 模块；内置文字工具箱 / 提供商 / DEX 示例插件可一键安装")
                 AboutLine("V4 全权限与全组件接口：权限矩阵逐项开关（网络 / 文件系统 / Java 互操作 / 工具 / 提供商与协议 / 钩子 / 会话 / 设置 / 搜索 / 界面 / 存储 / 核心覆盖 / DEX）与每个工具/钩子/面板/提供商/协议/动作/主题独立开关")
-                AboutLine("JS 可声明 * 或 java 权限启用 Rhino Java/Android 完整互操作；Aict.host / DEX host.call 提供设置、提供商、搜索、会话、工具、文件读写等宿主 API；支持自定义协议适配器、beforeTool 拦截/替换内置工具、generateTitle 标题接管、聊天栏动作与主题预设")
+                AboutLine("JS 可声明 * 或 java 权限启用 Rhino Java/Android 完整互操作；AICT.host / DEX host.call 提供设置、提供商、搜索、会话、工具、文件读写等宿主 API；支持自定义协议适配器、beforeTool 拦截/替换内置工具、generateTitle 标题接管、聊天栏动作与主题预设")
             }
 
             AboutCard("存储与隐私") {
