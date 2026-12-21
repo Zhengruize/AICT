@@ -94,8 +94,12 @@ class ToolingTest {
             toolDrawFlow = false,
             toolViewAssets = false,
             toolRunJs = false,
+            toolAskUser = false,
         )
         assertTrue(names(none, vision, false).isEmpty())
+        // 仅关闭 ask_user：其它工具照常，ask_user 不出现
+        val noAsk = AppSettings(toolAskUser = false)
+        assertFalse("ask_user" in names(noAsk, vision, true))
     }
 
     @Test

@@ -19,6 +19,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * `run_js` 工具的执行器：内置 Rhino JavaScript 引擎（解释模式），供模型做数值计算 / 数据处理。
@@ -46,12 +48,29 @@ object JsRunner {
     val SDK_TOOL_NAMES: Set<String> = setOf(
         "draw-svg", "draw-chart", "draw-flow",
         "draft", "read_draft", "edit_draft", "add_assets", "reply",
+        "ask_user",
     )
     private const val MAX_CODE_CHARS = 20_000
     private const val MAX_OUTPUT_CHARS = 8_000
     private const val INSTRUCTION_CHECK_INTERVAL = 10_000
 
     private class JsTimeoutError(message: String) : Error(message)
+
+    /**
+     * 执行超时控制：普通 JS 计算按墙钟计时；阻塞在宿主调用（如 aict.askUser 等待用户回答）期间暂停计时，
+     * 调用返回后重新给予完整预算，避免用户思考时间耗尽 JS 超时。
+     */
+    private class ExecutionControl(private val timeoutMs: Long) {
+        val deadline = AtomicLong(System.currentTimeMillis() + timeoutMs)
+        val hostBusy = AtomicInteger(0)
+
+        fun enterHost() { hostBusy.incrementAndGet() }
+        fun exitHost() {
+            deadline.set(System.currentTimeMillis() + timeoutMs)
+            hostBusy.decrementAndGet()
+        }
+        fun expired(): Boolean = hostBusy.get() == 0 && System.currentTimeMillis() > deadline.get() + 300
+    }
 
     /** 永不把任意 Java 对象暴露给脚本。 */
     private class SandboxWrapFactory : WrapFactory() {
@@ -79,15 +98,34 @@ object JsRunner {
             return Result.failure(IllegalArgumentException("代码过长（${source.length} 字符），请控制在 $MAX_CODE_CHARS 字符以内"))
         }
         val effectiveTimeout = timeoutMs.coerceIn(100L, 60_000L)
+        val control = ExecutionControl(effectiveTimeout)
+        val timedBridge = bridge?.let { b ->
+            JsToolBridge { toolName, paramsJson ->
+                control.enterHost()
+                try {
+                    b.call(toolName, paramsJson)
+                } finally {
+                    control.exitHost()
+                }
+            }
+        }
         val executor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "aict-run-js").apply { isDaemon = true }
         }
-        val future = executor.submit<String> { execute(source, effectiveTimeout, bridge, allowedToolNames) }
+        val future = executor.submit<String> { execute(source, effectiveTimeout, timedBridge, allowedToolNames, control) }
         return try {
-            Result.success(future.get(effectiveTimeout + 1_500, TimeUnit.MILLISECONDS))
-        } catch (e: TimeoutException) {
-            future.cancel(true)
-            Result.failure(IllegalStateException("执行超时（超过 ${effectiveTimeout / 1000.0} 秒），已中止"))
+            var done: Result<String>? = null
+            while (done == null) {
+                try {
+                    done = Result.success(future.get(100, TimeUnit.MILLISECONDS))
+                } catch (e: TimeoutException) {
+                    if (control.expired()) {
+                        future.cancel(true)
+                        done = Result.failure(IllegalStateException("执行超时（超过 ${effectiveTimeout / 1000.0} 秒），已中止"))
+                    }
+                }
+            }
+            done
         } catch (e: ExecutionException) {
             val cause = e.cause ?: e
             val message = if (cause is JsTimeoutError) {
@@ -110,9 +148,9 @@ object JsRunner {
         timeoutMs: Long,
         bridge: JsToolBridge?,
         allowedToolNames: Set<String>,
+        control: ExecutionControl,
     ): String {
         val lines: MutableList<String> = Collections.synchronizedList(ArrayList())
-        val deadline = System.currentTimeMillis() + timeoutMs
         val timedOut = AtomicBoolean(false)
 
         val factory = object : ContextFactory() {
@@ -134,7 +172,7 @@ object JsRunner {
             }
 
             override fun observeInstructionCount(cx: Context, instructionCount: Int) {
-                if (System.currentTimeMillis() > deadline) {
+                if (control.expired()) {
                     timedOut.set(true)
                     throw JsTimeoutError("执行超时（超过 ${timeoutMs / 1000.0} 秒），已中止")
                 }
@@ -276,6 +314,7 @@ object JsRunner {
                 editDraft: function (p) { return call("edit_draft", p); },
                 addAssets: function (p) { return call("add_assets", p); },
                 reply: function () { return call("reply", {}); },
+                askUser: function (p) { return call("ask_user", asObject(p, "question")); },
                 call: function (name, params) { return call(name, params); },
                 callTool: function (name, params) { return call(name, params); }
               };
@@ -285,6 +324,7 @@ object JsRunner {
               api.read_draft = api.readDraft;
               api.edit_draft = api.editDraft;
               api.add_assets = api.addAssets;
+              api.ask_user = api.askUser;
               return api;
             })();
         """.trimIndent()

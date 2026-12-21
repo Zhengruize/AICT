@@ -152,6 +152,8 @@ data class ChatSession(
     val toolViewAssets: Boolean = true,
     /** 会话级工具开关：run_js 计算器 */
     val toolRunJs: Boolean = true,
+    /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
+    val toolAskUser: Boolean = true,
     /** 会话级工具调用方式：两者皆允许 / 仅 JS（run_js 内 SDK）/ 仅一般调用 */
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
 )
@@ -207,6 +209,8 @@ data class AppSettings(
     val toolViewAssets: Boolean = true,
     /** 旧版全局字段，仅用于兼容；实际以会话级设置为准 */
     val toolRunJs: Boolean = true,
+    /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
+    val toolAskUser: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     /** 首次提问后由 AI 自动生成会话标题 */
     val aiGenerateTitle: Boolean = true,
@@ -350,6 +354,8 @@ data class ExportSession(
     val toolDrawFlow: Boolean = true,
     val toolViewAssets: Boolean = true,
     val toolRunJs: Boolean = true,
+    /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
+    val toolAskUser: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
 )
 

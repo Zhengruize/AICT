@@ -513,7 +513,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 4.1.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.2.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 
@@ -696,4 +696,5 @@ var f = ctx.ui.dialog({ type: "input", title: "你的名字", placeholder: "请�
 - 阻塞调用期间 JS 执行超时暂停计时，用户思考时间不会导致插件工具 25 秒超时；对话框自身受 `timeoutMs` 限制。
 - 也可直接调用宿主 API：`AICT.host("ui.dialog", spec)` / `AICT.host("ui.ask", {...})`（DEX 用 `host.call("ui.dialog", argsJson)`），返回同样的回答 JSON；`AICT.ui.dialog` / `AICT.ui.ask` 为 JS 快捷别名。
 - 在面板 HTML 内仍通过 `AictPanel.call` 调用插件处理器，再由处理器使用 `ctx.ui.dialog/ask`（WebView 桥接线程会被阻塞直到用户回答）。
+- AICT 本体 4.2.0 起还内置原生工具 `ask_user`（模型可直接调用，不依赖插件），与 `ui.ask` 共用同一套原生提问对话框；插件内也可用 `ctx.tools.call("ask_user", {question, options?})` 复用。
 

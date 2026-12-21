@@ -126,6 +126,7 @@ class Repository(context: Context) {
                     toolDrawFlow = s.toolDrawFlow,
                     toolViewAssets = s.toolViewAssets,
                     toolRunJs = s.toolRunJs,
+                    toolAskUser = s.toolAskUser,
                     toolCallMode = s.toolCallMode,
                     messages = s.messages.map { m ->
                         ExportMessage(
@@ -217,6 +218,7 @@ class Repository(context: Context) {
             toolDrawFlow = e.toolDrawFlow,
             toolViewAssets = e.toolViewAssets,
             toolRunJs = e.toolRunJs,
+            toolAskUser = e.toolAskUser,
             toolCallMode = e.toolCallMode,
         )
         saveSession(s)

@@ -77,7 +77,7 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 Column {
                     Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "版本 4.1.0 · 包名 com.aichat.terminal",
+                        "版本 4.2.0 · 包名 com.aichat.terminal",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -99,9 +99,10 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
             AboutCard("工具与工作流") {
                 AboutLine("绘图工具：draw-svg、draw-chart、draw-flow；视觉模型可用 view-assets 查看渲染效果")
                 AboutLine("计算工具：run_js —— 内置 JavaScript 引擎（Rhino），让模型执行代码做复杂数值计算、统计与验证；单次最长 10 秒，不能访问网络、文件或 Java 类")
-                AboutLine("run_js 内提供 aict SDK：aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply，参数和返回值与直接调用对应工具一致，可直接把计算出的坐标/数据拼进 SVG 或图表")
+                AboutLine("run_js 内提供 aict SDK：aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply / askUser，参数和返回值与直接调用对应工具一致，可直接把计算出的坐标/数据拼进 SVG 或图表，也可在脚本内提问并按用户回答走不同分支")
                 AboutLine("调用方式（会话级，输入栏下拉框）：两者皆允许（默认）/ 仅 JS 调用（只下发 run_js，工具只能经 aict SDK 调用）/ 仅一般调用（run_js 仅作计算器，关闭 aict SDK）")
                 AboutLine("草稿工作流：draft、read_draft、edit_draft、add_assets、reply")
+                AboutLine("原生问用户：ask_user —— 模型直接调用，或在 run_js 内用 aict.askUser 调用，弹出应用内 Material 3 对话框并阻塞等待用户回答，支持预设选项 + 自定义文本，返回 answered / answer / choice / cancelled / timedOut（超时默认 120 秒；在 run_js 内等待回答不计入 10 秒执行超时）")
                 AboutLine("工具调用上限：每次提问最多 20 轮（可在「设置 → 工具调用」中调整为 1–100 轮）")
                 AboutLine("素材编号：前缀_轮数_本轮第几个（如 svg_001_01），同一会话内唯一")
                 AboutLine("启用的工具按会话设置，在对话输入栏的「工具」下拉框中复选")

@@ -20,8 +20,8 @@ android {
         applicationId = "com.aichat.terminal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "4.1.0"
+        versionCode = 17
+        versionName = "4.2.0"
     }
 
     // 发布签名所需的密钥与密码不进入仓库：把 keystore 放到 keystore/aichat-terminal.jks，
@@ -77,10 +77,15 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            // Robolectric 的多个测试类会共享同一份应用数据目录，后台异步写入可能串扰；
-            // 每个测试类使用独立 JVM，保证从“全新安装”状态开始。
+            // 测试提速：每个测试类仍需独立 JVM —— Compose/Robolectric 测试类共享 JVM 时，
+            // Dispatchers.Main 的 Handler 会绑定到前一个测试的 Looper，后续 Activity 的
+            // viewModelScope 协程永远得不到调度（界面一直停在 Loading，waitUntil 10 秒超时）。
+            // 因此保留 forkEvery=1，但把测试类并行到多个 worker，把 5-10 分钟压到 2 分钟左右。
             all { test ->
                 test.forkEvery = 1
+                test.maxParallelForks = 2
+                test.maxHeapSize = "768m"
+                test.jvmArgs("-XX:MaxMetaspaceSize=512m")
             }
         }
     }

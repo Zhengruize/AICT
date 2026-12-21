@@ -28,6 +28,7 @@ object Tooling {
     const val DRAW_FLOW = "draw-flow"
     const val VIEW_ASSETS = "view-assets"
     const val RUN_JS = "run_js"
+    const val ASK_USER = "ask_user"
 
     // 草稿工作流工具
     const val DRAFT = "draft"
@@ -58,6 +59,8 @@ object Tooling {
             if (settings.toolViewAssets && hasVisualTool && model.vision) {
                 list.add(viewAssetsSpec())
             }
+            // 原生问用户工具：阻塞弹出应用内对话框（预设选项 + 自定义文本），等待用户回答后返回
+            if (settings.toolAskUser) list.add(askUserSpec())
             // 插件注册的工具（仅在非“仅 JS”模式下直接下发给模型；在“仅 JS”模式只能经 run_js 内的 aict.call 调用）
             if (extraTools.isNotEmpty()) list.addAll(extraTools)
         }
@@ -89,6 +92,7 @@ object Tooling {
         if (settings.toolDrawSvg) names.add(DRAW_SVG)
         if (settings.toolDrawChart) names.add(DRAW_CHART)
         if (settings.toolDrawFlow) names.add(DRAW_FLOW)
+        if (settings.toolAskUser) names.add(ASK_USER)
         if (specs(settings, model, searchAvailable).isNotEmpty()) names.addAll(WORKFLOW_TOOLS)
         // 插件工具在允许 JS 调用的模式下也可经 aict.call 调用
         names.addAll(extraNames)
@@ -104,6 +108,7 @@ object Tooling {
         EDIT_DRAFT to "aict.editDraft({old_string, new_string, replace_all?})",
         ADD_ASSETS to "aict.addAssets({asset_id, above?, below?})",
         REPLY to "aict.reply()",
+        ASK_USER to "aict.askUser({question, options?, allowCustom?, timeoutSeconds?, title?, placeholder?})（也可 aict.call(\"ask_user\", {...})；返回 JSON 文本，可 JSON.parse 后按 answered/answer 分支处理）",
     )
 
     fun guidance(
@@ -119,7 +124,7 @@ object Tooling {
         sb.append("【工具使用说明】\n")
         sb.append("你可以调用以下工具来更好地完成任务：${names.joinToString("、")}。\n")
         if (sdkOnly) {
-            sb.append("- 本会话只允许通过 JS 调用工具：请调用 run_js，并在脚本里使用全局对象 aict 的 SDK 方法完成绘图与草稿工作流；其它工具不会直接提供。\n")
+            sb.append("- 本会话只允许通过 JS 调用工具：请调用 run_js，并在脚本里使用全局对象 aict 的 SDK 方法完成绘图、草稿工作流与提问（aict.askUser）；其它工具不会直接提供。\n")
         }
         if (WEBSEARCH in names) {
             sb.append("- 当问题涉及最新信息、实时数据、具体事实或你不确定的内容时，调用 websearch 检索；回答中可用 [1] [2] 标注来源。\n")
@@ -136,12 +141,22 @@ object Tooling {
         if (VIEW_ASSETS in names) {
             sb.append("- 绘图后如需确认渲染效果（文字是否重叠、布局是否合理），调用 view-assets 查看图片，再决定是否用相同 asset_id 重新绘制替换或继续回答。\n")
         }
+        if (ASK_USER in names) {
+            sb.append("- 当需要用户补充关键信息、在多个方案中选择、确认偏好或做决定时，调用 ask_user：应用会弹出原生对话框（可带预设选项，也允许用户自定义输入）并阻塞等待回答，结果以 JSON 返回（answered / answer / choice / selected / cancelled / timedOut）。只有 answered=true 时才能使用 answer；cancelled 或 timedOut 表示用户没有回答，不要替用户编造答案，可说明情况或稍后再问。能从上下文或常识推断的简单问题不要问，一次尽量只问一个明确问题。")
+            if (sdkActive && ASK_USER in sdkTools) {
+                sb.append("需要根据回答走不同处理分支时，可在 run_js 内用 aict.askUser(...) 提问并在同一个脚本里直接分支，省去中间往返。")
+            }
+            sb.append("\n")
+        }
         if (RUN_JS in names) {
-            sb.append("- run_js 是你的计算器：遇到复杂数值计算、大数/小数精度、幂与开方、统计汇总、日期换算、枚举验证、需要精确结果或心算没把握的问题时，优先调用 run_js 执行 JavaScript，不要靠心算硬想。代码里用 print() / console.log() 输出结果，或把结果写成最后一个表达式；可用 Math、JSON、BigInt、Date 等标准对象。单次最长 10 秒，不能访问网络/文件/Java，输出上限约 8000 字符。\n")
+            sb.append("- run_js 是你的计算器：遇到复杂数值计算、大数/小数精度、幂与开方、统计汇总、日期换算、枚举验证、需要精确结果或心算没把握的问题时，优先调用 run_js 执行 JavaScript，不要靠心算硬想。代码里用 print() / console.log() 输出结果，或把结果写成最后一个表达式；可用 Math、JSON、BigInt、Date 等标准对象。单次计算最长 10 秒（等待用户回答期间不计时），不能访问网络/文件/Java，输出上限约 8000 字符。\n")
         }
         if (sdkActive) {
             val docs = SDK_METHOD_DOCS.filterKeys { it in sdkTools }.values.joinToString("、")
             val extra = sdkTools.filterNot { it in SDK_METHOD_DOCS.keys }
+            if (ASK_USER in sdkTools) {
+                sb.append("- run_js 内可用 aict.askUser({question, options?, allowCustom?, timeoutSeconds?}) 向用户提问并阻塞等待回答；返回 JSON 文本，JSON.parse 后取 answered/answer/choice/selected，再在同一段脚本里按回答走不同分支（例如用户选 A 就执行 A 的处理），省去中间往返。用户思考等待期间不计入 run_js 的 10 秒执行超时。\n")
+            }
             sb.append("- run_js 内提供全局 SDK 对象 aict，参数与直接调用对应工具相同，返回值就是该工具的结果文本（失败时抛出 Error）：$docs。适合「用 JS 先算出数据/坐标，再直接生成 SVG / 图表 / 流程图」而不手抄参数，也可在同一次 run_js 里完成草稿 → 插图 → 发布；素材编号与直接调用共用同一套规则（如 svg_003_01、chart_003_02）。示例：const pts = xs.map(x => (x * 40 + 200) + ',' + (200 - x * x * 8)).join(' '); print(aict.drawSvg({ title: 'y = x²', svg: `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><polyline points=\"\${pts}\" fill=\"none\" stroke=\"#e53935\"/></svg>` }));。注意：websearch 与 view-assets 不能在 run_js 内调用。\n")
             if (extra.isNotEmpty()) {
                 sb.append("- 插件提供的扩展工具可在 run_js 内通过 aict.call(\"工具名\", {参数对象}) 调用（等价于 aict.callTool），可用工具：${extra.joinToString("、")}；返回值同样是结果文本。\n")
@@ -312,9 +327,45 @@ object Tooling {
         },
     )
 
+    private fun askUserSpec() = ToolSpec(
+        name = ASK_USER,
+        description = "向用户提问并阻塞等待回答（应用内原生对话框）：适合需要用户补充关键信息、在多个方案中选择、确认偏好或关键决定时使用。传入 question 与可选 options 预设选项（字符串数组）；allowCustom 控制是否允许用户输入自定义文本（默认 true）。用户回答后返回 JSON：{answered, answer, choice, selected, cancelled, timedOut}。等待超时默认 120 秒（timeoutSeconds 5–300）。不要用它询问可从上下文推断的信息，也不要替用户编造回答。",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("question") {
+                    put("type", "string")
+                    put("description", "要向用户提出的问题（尽量简洁、一次只问一件事）")
+                }
+                putJsonObject("options") {
+                    put("type", "array")
+                    put("items", buildJsonObject { put("type", "string") })
+                    put("description", "预设选项列表（字符串，可选）；用户可从中选择，也可自定义输入（见 allowCustom）。不要自己额外加“其他”选项")
+                }
+                putJsonObject("allowCustom") {
+                    put("type", "boolean")
+                    put("description", "是否允许用户输入自定义文本（可选，默认 true）；设为 false 时用户只能从预设选项中选择")
+                }
+                putJsonObject("title") {
+                    put("type", "string")
+                    put("description", "对话框标题（可选，默认“AICT 需要你的回答”）")
+                }
+                putJsonObject("placeholder") {
+                    put("type", "string")
+                    put("description", "自定义输入框的占位提示（可选）")
+                }
+                putJsonObject("timeoutSeconds") {
+                    put("type", "integer")
+                    put("description", "等待用户回答的超时秒数（可选，默认 120，范围 5–300）；超时返回 timedOut=true")
+                }
+            }
+            put("required", buildJsonArray { add(JsonPrimitive("question")) })
+        },
+    )
+
     private fun runJsSpec() = ToolSpec(
         name = RUN_JS,
-        description = "执行一段 JavaScript（内置 Rhino 引擎）并把输出返回给你，作为精确计算器使用；同时提供 aict SDK（aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply），参数与对应工具一致、返回同一份结果文本，可以直接把计算出的坐标/数据拼进 SVG 或生成图表，无需手抄参数。用 print() / console.log() 输出，或把最后一个表达式作为结果返回；支持 Math、JSON、BigInt、Date、数组与对象；不能访问网络、文件或 Java 类，单次最长 10 秒。",
+        description = "执行一段 JavaScript（内置 Rhino 引擎）并把输出返回给你，作为精确计算器使用；同时提供 aict SDK（aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply / askUser），参数与对应工具一致、返回同一份结果文本，可以直接把计算出的坐标/数据拼进 SVG 或生成图表，无需手抄参数；也可用 aict.askUser({question, options}) 弹出原生对话框问用户并阻塞等待回答，在同一段脚本里根据回答（aict）走不同分支，省 Token。用 print() / console.log() 输出，或把最后一个表达式作为结果返回；支持 Math、JSON、BigInt、Date、数组与对象；不能访问网络、文件或 Java 类，单次计算最长 10 秒（等待用户回答期间不计时）。",
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {

@@ -2,6 +2,7 @@ package com.aichat.terminal
 
 import android.app.Application
 import android.net.Uri
+import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aichat.terminal.data.ApiProtocol
@@ -58,6 +59,7 @@ import com.aichat.terminal.tools.plugin.PluginInfo
 import com.aichat.terminal.tools.plugin.PluginManager
 import com.aichat.terminal.tools.arr
 import com.aichat.terminal.tools.bool
+import com.aichat.terminal.tools.int
 import com.aichat.terminal.tools.parseArgs
 import com.aichat.terminal.tools.rawStr
 import com.aichat.terminal.tools.str
@@ -614,7 +616,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.1.0")
+                        put("versionName", "4.2.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -824,6 +826,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         toolDrawFlow = sess?.toolDrawFlow ?: true,
                         toolViewAssets = sess?.toolViewAssets ?: true,
                         toolRunJs = sess?.toolRunJs ?: true,
+                        toolAskUser = sess?.toolAskUser ?: true,
                         toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
                     )
                     val pluginSpecs = pluginManager.pluginToolSpecsUnsafe().map { t ->
@@ -862,6 +865,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         toolDrawFlow = sess?.toolDrawFlow ?: true,
                         toolViewAssets = sess?.toolViewAssets ?: true,
                         toolRunJs = sess?.toolRunJs ?: true,
+                        toolAskUser = sess?.toolAskUser ?: true,
                         toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
                     )
                     pluginToolCallDepth.incrementAndGet()
@@ -929,23 +933,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     })
                 }
                 "ui.dialog", "ui.ask" -> {
-                    if (pluginDialogWaiters.isNotEmpty() || _state.value.pluginDialog != null) {
-                        return pluginHostErr("已有插件对话框正在等待用户响应，请先处理后再弹出新的对话框")
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        return pluginHostErr("不能在主线程阻塞等待对话框，请从插件的后台/JS 线程调用")
                     }
                     val spec = parsePluginDialogSpec(method, args).getOrElse {
                         return pluginHostErr(it.message ?: "对话框参数不合法")
                     }
-                    val reqId = newId()
-                    val gate = CompletableDeferred<PluginDialogAnswer>()
-                    pluginDialogWaiters[reqId] = gate
-                    _state.update { it.copy(pluginDialog = PluginDialogRequest(reqId, spec)) }
-                    val answer = try {
-                        runBlocking { withTimeoutOrNull(spec.timeoutMs) { gate.await() } }
-                    } finally {
-                        pluginDialogWaiters.remove(reqId)
-                        _state.update { st -> if (st.pluginDialog?.id == reqId) st.copy(pluginDialog = null) else st }
+                    val finalAnswer = try {
+                        runBlocking { awaitPluginDialog(spec) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return pluginHostErr(e.message ?: "对话框显示失败")
                     }
-                    val finalAnswer = answer ?: PluginDialogAnswer(confirmed = false, cancelled = true, timedOut = true)
                     pluginHostOk(pluginDialogAnswerJson(spec, finalAnswer))
                 }
                 "ui.setThemeColor" -> {
@@ -960,6 +960,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         } catch (e: Exception) {
             pluginHostErr(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * 通用阻塞式对话框：挂到全局状态等待用户响应，返回回答或超时。
+     * 同一时刻只允许一个对话框；协程被取消（如 ViewModel 销毁）时会被移除。
+     */
+    private suspend fun awaitPluginDialog(spec: PluginDialogSpec): PluginDialogAnswer {
+        if (pluginDialogWaiters.isNotEmpty() || _state.value.pluginDialog != null) {
+            throw IllegalStateException("已有对话框正在等待用户响应，请先处理后再弹出新的对话框")
+        }
+        val reqId = newId()
+        val gate = CompletableDeferred<PluginDialogAnswer>()
+        pluginDialogWaiters[reqId] = gate
+        _state.update { it.copy(pluginDialog = PluginDialogRequest(reqId, spec)) }
+        return try {
+            withTimeoutOrNull(spec.timeoutMs) { gate.await() }
+                ?: PluginDialogAnswer(confirmed = false, cancelled = true, timedOut = true)
+        } finally {
+            pluginDialogWaiters.remove(reqId)
+            _state.update { st -> if (st.pluginDialog?.id == reqId) st.copy(pluginDialog = null) else st }
         }
     }
 
@@ -1737,6 +1758,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolDrawFlow = session.toolDrawFlow,
             toolViewAssets = session.toolViewAssets,
             toolRunJs = session.toolRunJs,
+            toolAskUser = session.toolAskUser,
             toolCallMode = session.toolCallMode,
         )
         _state.update { it.copy(route = Route.Chat(branch.id), session = branch) }
@@ -1805,6 +1827,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolDrawFlow = sessionBefore.toolDrawFlow,
             toolViewAssets = sessionBefore.toolViewAssets,
             toolRunJs = sessionBefore.toolRunJs,
+            toolAskUser = sessionBefore.toolAskUser,
             toolCallMode = sessionBefore.toolCallMode,
         )
         // 已启用插件注册的工具：在非“仅 JS”模式直接下发给模型，在所有允许 JS 的模式下也可经 aict.call 调用
@@ -2316,6 +2339,93 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 ),
                             )
                         },
+                    )
+                }
+
+                Tooling.ASK_USER -> {
+                    val question = args.str("question").ifBlank { args.str("message") }
+                    if (question.isBlank()) return errorRun(callId, call, "question 不能为空")
+                    val options = ArrayList<PluginDialogOption>()
+                    val seen = HashSet<String>()
+                    args.arr("options")?.forEachIndexed { idx, el ->
+                        if (options.size >= 30) return@forEachIndexed
+                        val opt = when (el) {
+                            is JsonPrimitive -> el.contentOrNull?.trim().orEmpty()
+                                .takeIf { it.isNotEmpty() }
+                                ?.let { PluginDialogOption(id = it.take(100), label = it.take(200)) }
+                            is JsonObject -> {
+                                fun f(vararg keys: String): String {
+                                    for (k in keys) {
+                                        val v = (el[k] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                                        if (v.isNotEmpty()) return v
+                                    }
+                                    return ""
+                                }
+                                val id = f("id", "value", "key").ifBlank { "opt" + (idx + 1) }.take(100)
+                                val label = f("label", "text", "title", "name").ifBlank { id }.take(200)
+                                PluginDialogOption(id, label, f("description", "desc", "hint").take(300))
+                            }
+                            else -> null
+                        } ?: return@forEachIndexed
+                        if (seen.add(opt.id)) options.add(opt)
+                    }
+                    val allowCustom = args["allowCustom"] == null || args.bool("allowCustom")
+                    if (options.isEmpty() && !allowCustom) {
+                        return errorRun(callId, call, "options 为空时必须允许自定义文本（allowCustom 不能为 false）")
+                    }
+                    val timeoutSec = (args.int("timeoutSeconds") ?: 120).coerceIn(5, 300)
+                    val spec = PluginDialogSpec(
+                        pluginId = "",
+                        pluginName = "",
+                        type = PluginDialogType.ASK,
+                        title = args.str("title").ifBlank { "AICT 需要你的回答" }.take(120),
+                        message = question.take(4000),
+                        confirmText = "提交回答",
+                        cancelText = "取消",
+                        options = options,
+                        allowCustom = allowCustom,
+                        placeholder = args.str("placeholder").ifBlank {
+                            if (options.isNotEmpty()) "也可以直接输入自定义回答" else "请输入回答"
+                        }.take(200),
+                        timeoutMs = timeoutSec * 1000L,
+                    )
+                    val ans = try {
+                        // 工具循环可能运行在主线程：务必切到 IO 线程再阻塞等待，避免卡住界面无法渲染对话框
+                        withContext(Dispatchers.IO) { runBlocking { awaitPluginDialog(spec) } }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return errorRun(callId, call, e.message ?: "弹出提问对话框失败")
+                    }
+                    val custom = ans.customText.trim()
+                    val rawSelected = if (custom.isNotEmpty()) emptySet() else ans.selected.toSet()
+                    val selectedIds = options.filter { it.id in rawSelected }.map { it.id }
+                    val labels = options.filter { it.id in rawSelected }.map { it.label }
+                    val answerText = custom.ifEmpty { labels.firstOrNull().orEmpty() }
+                    val answered = ans.confirmed && !ans.cancelled && !ans.timedOut && answerText.isNotEmpty()
+                    val resultJson = buildJsonObject {
+                        put("answered", answered)
+                        put("cancelled", ans.cancelled || ans.timedOut)
+                        put("timedOut", ans.timedOut)
+                        put("answer", if (answered) answerText else "")
+                        put("choice", if (answered) selectedIds.firstOrNull().orEmpty() else "")
+                        put("selected", buildJsonArray { selectedIds.forEach { add(JsonPrimitive(it)) } })
+                        put("custom", answered && custom.isNotEmpty())
+                        put("question", question)
+                        if (!answered) {
+                            put(
+                                "note",
+                                if (ans.timedOut) "等待用户回答超时（${timeoutSec} 秒），用户未回答；不要编造答案，可说明情况或稍后重试。"
+                                else "用户取消了回答，未提供答案；不要编造答案，可说明情况或换一种方式询问。",
+                            )
+                        }
+                    }.toString()
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = resultJson,
                     )
                 }
 
