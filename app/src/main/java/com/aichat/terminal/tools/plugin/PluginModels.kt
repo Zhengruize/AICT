@@ -205,7 +205,7 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     "sessions" -> "列出、读取、创建、修改、删除会话与消息"
     "settings" -> "读取与修改应用设置（主题、默认模型、提示词等）"
     "search" -> "读写搜索服务配置与 Key、调用搜索"
-    "ui" -> "HTML 面板、聊天/设置动作按钮、主题扩展"
+    "ui" -> "HTML 面板、对话框与阻塞式提问（ui.dialog / ui.ask）、聊天/设置动作按钮、主题扩展"
     "storage" -> "读写插件私有键值存储（ctx.storage）"
     "core" -> "覆盖核心行为（标题生成、Markdown 文本钩子等）"
     "plugins" -> "列出已安装插件、暂存并通过安装确认对话框导入新的插件 zip（安装仍需用户点确认）"

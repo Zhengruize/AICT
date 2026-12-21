@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.1.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -123,6 +123,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V4.1 插件对话框与阻塞式提问**：`ui.dialog`（info / confirm / input / select / multiSelect / ask）与 `ui.ask`（预设选项 + 自定义文本）——应用原生 Material 3 对话框挂载在根节点，任意页面可弹出；插件调用阻塞等待用户回答（最长 5 分钟可配，等待期间不计 JS 超时），返回结构化回答对象 `{confirmed, answered, cancelled, timedOut, text, value, choice, selected, labels, customText, input}`；JS 侧为 `ctx.ui.dialog(spec)` / `ctx.ui.ask(question, options, opts)`，宿主 API 为 `ui.dialog` / `ui.ask`（需 `ui` 权限）
 - **V4 插件安装 API 与命名统一**：
   - 新增 `plugins` 权限与宿主 API `plugins.list` / `plugins.install`：`install` 只接受插件私有目录（`~/`，即 `filesDir/plugin-files/`）内的 zip，校验清单后弹出全局安装确认对话框（任何页面都会弹出），用户点「同意并安装」才真正安装；权限矩阵可随时关闭
   - JS 全局对象统一为 `AICT`（`AICT.registerTool` 等），旧 `Aict` 作为兼容别名继续可用；面向用户的名称与文档统一写作 AICT
@@ -221,6 +222,7 @@ AIChatTerminal/
 | `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装示例插件 → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
 | `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（14 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
 | `PluginHostInstallTest`（Robolectric） | 1 | `plugins` 权限默认规则（未声明不授予、声明后授予、权限矩阵关闭立即拒绝）、`plugins.install` 仅允许插件私有目录内的 zip、文件不存在/越权路径报错且不触达宿主、合法 zip 经宿主信封返回 |
+| `PluginDialogTest`（Robolectric） | 3 | 插件 `ctx.ui.ask` 阻塞等待：预设选项 / 自定义文本优先 / 取消三种回答并校验返回 JSON；`ctx.ui.dialog` 的 info / confirm / input / select / multiSelect 解析与回答、选项顺序与多选拼接；对话框超时自动取消、`ui` 权限关闭拒绝、非法类型报错 |
 
 ---
 

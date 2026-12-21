@@ -14,6 +14,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** 插件 JS 沙箱访问宿主的唯一桥：method 为宿主方法名，argsJson 为 JSON 参数，返回字符串。 */
 fun interface PluginHostBridge {
@@ -36,6 +38,22 @@ object PluginJsRuntime {
 
     private class JsTimeoutError(message: String) : Error(message)
 
+    /**
+     * JS 执行超时控制：普通执行按墙钟计时；阻塞在宿主调用（例如 ui.ask 等待用户回答）期间暂停计时，
+     * 调用返回后重新给予完整执行预算，避免用户思考时间耗尽 JS 超时。
+     */
+    private class ExecutionControl(private val timeoutMs: Long) {
+        val deadline = AtomicLong(System.currentTimeMillis() + timeoutMs)
+        val hostBusy = AtomicInteger(0)
+
+        fun enterHost() { hostBusy.incrementAndGet() }
+        fun exitHost() {
+            deadline.set(System.currentTimeMillis() + timeoutMs)
+            hostBusy.decrementAndGet()
+        }
+        fun expired(): Boolean = hostBusy.get() == 0 && System.currentTimeMillis() > deadline.get() + 300
+    }
+
     private class SandboxWrapFactory : WrapFactory() {
         override fun wrap(cx: Context, scope: Scriptable, obj: Any?, staticType: Class<*>?): Any? = when (obj) {
             null -> null
@@ -57,15 +75,32 @@ object PluginJsRuntime {
             return Result.failure(IllegalArgumentException("插件脚本过长（${script.length} 字符），上限 $MAX_SCRIPT_CHARS"))
         }
         val effectiveTimeout = timeoutMs.coerceIn(500L, 120_000L)
+        val control = ExecutionControl(effectiveTimeout)
+        val timedBridge = PluginHostBridge { method, argsJson ->
+            control.enterHost()
+            try {
+                bridge.call(method, argsJson)
+            } finally {
+                control.exitHost()
+            }
+        }
         val executor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "aict-plugin-js").apply { isDaemon = true }
         }
-        val future = executor.submit<String> { execute(script, mode, payloadJson, bridge, effectiveTimeout, allowJava, javaObjects) }
+        val future = executor.submit<String> { execute(script, mode, payloadJson, timedBridge, effectiveTimeout, allowJava, javaObjects, control) }
         return try {
-            Result.success(future.get(effectiveTimeout + 500, TimeUnit.MILLISECONDS))
-        } catch (e: TimeoutException) {
-            future.cancel(true)
-            Result.failure(IllegalStateException("插件 JS 执行超时（超过 ${effectiveTimeout / 1000.0} 秒）"))
+            var done: Result<String>? = null
+            while (done == null) {
+                try {
+                    done = Result.success(future.get(100, TimeUnit.MILLISECONDS))
+                } catch (e: TimeoutException) {
+                    if (control.expired()) {
+                        future.cancel(true)
+                        done = Result.failure(IllegalStateException("插件 JS 执行超时（超过 ${effectiveTimeout / 1000.0} 秒）"))
+                    }
+                }
+            }
+            done
         } catch (e: ExecutionException) {
             val cause = e.cause ?: e
             val message = if (cause is JsTimeoutError) cause.message ?: "插件 JS 执行超时" else formatError(cause)
@@ -87,8 +122,8 @@ object PluginJsRuntime {
         timeoutMs: Long,
         allowJava: Boolean,
         javaObjects: Map<String, Any>,
+        control: ExecutionControl,
     ): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
         val timedOut = AtomicBoolean(false)
         val factory = object : ContextFactory() {
             override fun hasFeature(cx: Context, featureIndex: Int): Boolean = when (featureIndex) {
@@ -112,7 +147,7 @@ object PluginJsRuntime {
             }
 
             override fun observeInstructionCount(cx: Context, instructionCount: Int) {
-                if (System.currentTimeMillis() > deadline) {
+                if (control.expired()) {
                     timedOut.set(true)
                     throw JsTimeoutError("插件 JS 执行超时（超过 ${timeoutMs / 1000.0} 秒）")
                 }
@@ -219,6 +254,18 @@ var AICT = (function () {
   }
   function host(method, args) {
     return parseHost(__aict_host("host", JSON.stringify({ method: method, args: args === undefined ? {} : args })));
+  }
+
+  function callUiAsk(question, options, opts) {
+    if (question && typeof question === "object") { return host("ui.ask", question); }
+    var req = { question: String(question === undefined || question === null ? "" : question) };
+    if (options !== undefined && options !== null) { req.options = options; }
+    if (opts && typeof opts === "object") {
+      for (var k in opts) {
+        if (Object.prototype.hasOwnProperty.call(opts, k)) { req[k] = opts[k]; }
+      }
+    }
+    return host("ui.ask", req);
   }
 
   function registerTool(def) {
@@ -348,7 +395,9 @@ var AICT = (function () {
     };
     api.ui = {
       notify: function (message) { return host("ui.notify", { message: String(message) }); },
-      setThemeColor: function (hex) { return host("ui.setThemeColor", { color: String(hex) }); }
+      setThemeColor: function (hex) { return host("ui.setThemeColor", { color: String(hex) }); },
+      dialog: function (spec) { return host("ui.dialog", spec === undefined || spec === null ? {} : spec); },
+      ask: callUiAsk
     };
     return api;
   }
@@ -378,6 +427,12 @@ var AICT = (function () {
       list: function (p) { return host("files.list", { path: String(p === undefined ? "." : p) }); },
       delete: function (p) { return host("files.delete", { path: String(p) }); },
       mkdirs: function (p) { return host("files.mkdirs", { path: String(p) }); }
+    },
+    ui: {
+      notify: function (message) { return host("ui.notify", { message: String(message) }); },
+      setThemeColor: function (hex) { return host("ui.setThemeColor", { color: String(hex) }); },
+      dialog: function (spec) { return host("ui.dialog", spec === undefined || spec === null ? {} : spec); },
+      ask: callUiAsk
     },
     __makeCtx: makeCtx,
     __runTool: function (id, args) {

@@ -966,6 +966,19 @@ class PluginManager(private val context: Context) {
                 val host = appHost ?: return err("应用宿主未就绪")
                 host.handlePluginHost(method, argsJson)
             }
+            method == "ui.dialog" || method == "ui.ask" -> {
+                if (!allowed("ui")) return err("未授予 ui 权限（可在 设置 → 插件 → 权限与功能 中开启）")
+                val host = appHost ?: return err("应用宿主未就绪")
+                val enriched = runCatching {
+                    val base = json.parseToJsonElement(argsJson).jsonObject
+                    JsonObject(LinkedHashMap<String, JsonElement>().apply {
+                        putAll(base)
+                        put("_pluginId", JsonPrimitive(pluginId))
+                        put("_pluginName", JsonPrimitive(manifest.name))
+                    }).toString()
+                }.getOrDefault(argsJson)
+                host.handlePluginHost(method, enriched)
+            }
             method == "tools.call" -> {
                 if (!allowed("tools")) return err("未授予 tools 权限")
                 val host = appHost ?: return err("应用宿主未就绪")

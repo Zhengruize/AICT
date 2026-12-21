@@ -49,6 +49,11 @@ import com.aichat.terminal.tools.ToolSpec
 import com.aichat.terminal.tools.plugin.BeforeToolHookResult
 import com.aichat.terminal.tools.plugin.PendingPluginInstall
 import com.aichat.terminal.tools.plugin.PluginAppHost
+import com.aichat.terminal.tools.plugin.PluginDialogAnswer
+import com.aichat.terminal.tools.plugin.PluginDialogOption
+import com.aichat.terminal.tools.plugin.PluginDialogRequest
+import com.aichat.terminal.tools.plugin.PluginDialogSpec
+import com.aichat.terminal.tools.plugin.PluginDialogType
 import com.aichat.terminal.tools.plugin.PluginInfo
 import com.aichat.terminal.tools.plugin.PluginManager
 import com.aichat.terminal.tools.arr
@@ -58,6 +63,7 @@ import com.aichat.terminal.tools.rawStr
 import com.aichat.terminal.tools.str
 import com.aichat.terminal.util.Media
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -73,10 +79,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -85,6 +94,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface Route {
     data class Tabs(val tab: Tab) : Route
@@ -114,6 +124,8 @@ data class AppUiState(
     val route: Route = Route.Tabs(Tab.CHATS),
     val plugins: List<PluginInfo> = emptyList(),
     val pendingPluginInstall: PendingPluginInstall? = null,
+    /** 插件通过 ui.dialog / ui.ask 弹出的阻塞式对话框（根节点全局渲染） */
+    val pluginDialog: PluginDialogRequest? = null,
     val streamingSessionId: String? = null,
     val streamingMessageId: String? = null,
     val phase: StreamPhase = StreamPhase.IDLE,
@@ -160,6 +172,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         encodeDefaults = true
     }
     private val pluginToolCallDepth = java.util.concurrent.atomic.AtomicInteger(0)
+    private val pluginDialogWaiters = ConcurrentHashMap<String, CompletableDeferred<PluginDialogAnswer>>()
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -601,7 +614,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.0.0")
+                        put("versionName", "4.1.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -915,6 +928,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         })
                     })
                 }
+                "ui.dialog", "ui.ask" -> {
+                    if (pluginDialogWaiters.isNotEmpty() || _state.value.pluginDialog != null) {
+                        return pluginHostErr("已有插件对话框正在等待用户响应，请先处理后再弹出新的对话框")
+                    }
+                    val spec = parsePluginDialogSpec(method, args).getOrElse {
+                        return pluginHostErr(it.message ?: "对话框参数不合法")
+                    }
+                    val reqId = newId()
+                    val gate = CompletableDeferred<PluginDialogAnswer>()
+                    pluginDialogWaiters[reqId] = gate
+                    _state.update { it.copy(pluginDialog = PluginDialogRequest(reqId, spec)) }
+                    val answer = try {
+                        runBlocking { withTimeoutOrNull(spec.timeoutMs) { gate.await() } }
+                    } finally {
+                        pluginDialogWaiters.remove(reqId)
+                        _state.update { st -> if (st.pluginDialog?.id == reqId) st.copy(pluginDialog = null) else st }
+                    }
+                    val finalAnswer = answer ?: PluginDialogAnswer(confirmed = false, cancelled = true, timedOut = true)
+                    pluginHostOk(pluginDialogAnswerJson(spec, finalAnswer))
+                }
                 "ui.setThemeColor" -> {
                     val raw = str("color").trim()
                     if (!Regex("^#?[0-9a-fA-F]{6}$").matches(raw)) return pluginHostErr("颜色需为 #RRGGBB 格式")
@@ -927,6 +960,174 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         } catch (e: Exception) {
             pluginHostErr(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** 用户在插件对话框上点击按钮 / 提交后唤醒等待中的插件调用。 */
+    fun respondPluginDialog(requestId: String, answer: PluginDialogAnswer) {
+        _state.update { st -> if (st.pluginDialog?.id == requestId) st.copy(pluginDialog = null) else st }
+        pluginDialogWaiters.remove(requestId)?.complete(answer)
+    }
+
+    /** 关闭/取消对话框（等同于用户点了取消）。 */
+    fun cancelPluginDialog(requestId: String) {
+        respondPluginDialog(requestId, PluginDialogAnswer(confirmed = false, cancelled = true))
+    }
+
+    override fun onCleared() {
+        pluginDialogWaiters.values.forEach { it.complete(PluginDialogAnswer(confirmed = false, cancelled = true)) }
+        pluginDialogWaiters.clear()
+        super.onCleared()
+    }
+
+    private fun parsePluginDialogSpec(method: String, args: JsonObject): Result<PluginDialogSpec> {
+        fun text(vararg keys: String): String {
+            for (k in keys) {
+                val el = args[k] ?: continue
+                val v = (el as? JsonPrimitive)?.contentOrNull ?: continue
+                if (v.isNotEmpty()) return v
+            }
+            return ""
+        }
+        fun flag(key: String): Boolean? {
+            val p = args[key] as? JsonPrimitive ?: return null
+            return if (p.isString) {
+                val c = p.content.trim().lowercase()
+                when (c) {
+                    "true", "1", "yes", "on" -> true
+                    "false", "0", "no", "off" -> false
+                    else -> null
+                }
+            } else {
+                p.booleanOrNull
+            }
+        }
+        val explicitType = text("type", "kind", "variant")
+        val type = if (method == "ui.ask") PluginDialogType.ASK else {
+            PluginDialogType.parse(explicitType.ifBlank { "info" })
+                ?: return Result.failure(IllegalArgumentException("不支持的对话框类型：$explicitType（可用：info / confirm / input / select / multiSelect / ask）"))
+        }
+        val options = ArrayList<PluginDialogOption>()
+        val seenIds = HashSet<String>()
+        val rawOptions = args["options"] as? JsonArray
+        rawOptions?.forEachIndexed { idx, el ->
+            if (options.size >= 30) return@forEachIndexed
+            val opt = when (el) {
+                is JsonPrimitive -> {
+                    val label = el.contentOrNull?.trim().orEmpty()
+                    if (label.isEmpty()) null else PluginDialogOption(id = label.take(100), label = label.take(200))
+                }
+                is JsonObject -> {
+                    fun field(vararg keys: String): String {
+                        for (k in keys) {
+                            val v = (el[k] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                            if (v.isNotEmpty()) return v
+                        }
+                        return ""
+                    }
+                    val id = field("id", "value", "key").ifBlank { "opt" + (idx + 1) }.take(100)
+                    val label = field("label", "text", "title", "name").ifBlank { id }.take(200)
+                    val desc = field("description", "desc", "hint").take(300)
+                    PluginDialogOption(id, label, desc)
+                }
+                else -> null
+            } ?: return@forEachIndexed
+            if (!seenIds.add(opt.id)) return@forEachIndexed
+            options.add(opt)
+        }
+        val allowCustom = flag("allowCustom") ?: (type == PluginDialogType.ASK)
+        if ((type == PluginDialogType.SELECT || type == PluginDialogType.MULTI_SELECT || type == PluginDialogType.ASK) &&
+            options.isEmpty() && !allowCustom
+        ) {
+            return Result.failure(IllegalArgumentException("${type.key} 类型需要提供非空的 options 数组，或允许自定义输入（allowCustom:true）"))
+        }
+        val question = text("question", "message", "prompt", "body", "description")
+        val message = when (type) {
+            PluginDialogType.ASK -> question
+            else -> text("message", "body", "question", "description", "prompt")
+        }
+        val defaultTitle = when (type) {
+            PluginDialogType.INFO -> "提示"
+            PluginDialogType.CONFIRM -> "请确认"
+            PluginDialogType.INPUT -> "请输入"
+            PluginDialogType.SELECT, PluginDialogType.MULTI_SELECT -> "请选择"
+            PluginDialogType.ASK -> "插件向你提问"
+        }
+        val defaultConfirm = when (type) {
+            PluginDialogType.INFO -> "知道了"
+            PluginDialogType.ASK -> "提交回答"
+            else -> "确定"
+        }
+        val defaultCancel = "取消"
+        val timeoutMs = (args["timeoutMs"] as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull()?.toLong()
+            ?.coerceIn(PluginDialogSpec.MIN_TIMEOUT_MS, PluginDialogSpec.MAX_TIMEOUT_MS)
+            ?: PluginDialogSpec.DEFAULT_TIMEOUT_MS
+        val pluginId = text("_pluginId")
+        val pluginName = text("_pluginName").ifBlank { pluginId }.ifBlank { "插件" }
+        val spec = PluginDialogSpec(
+            pluginId = pluginId,
+            pluginName = pluginName,
+            type = type,
+            title = text("title").trim().take(120).ifBlank { defaultTitle },
+            message = message.take(4000),
+            confirmText = text("confirmText", "okText", "confirmLabel").trim().take(40).ifBlank { defaultConfirm },
+            cancelText = text("cancelText", "cancelLabel").trim().take(40).ifBlank { defaultCancel },
+            options = options,
+            defaultValue = text("defaultValue", "initialValue", "default").take(2000),
+            placeholder = text("placeholder", "hint").take(200),
+            allowCustom = allowCustom,
+            customLabel = text("customLabel", "customOptionLabel").trim().take(80).ifBlank { "其他（自定义回答）" },
+            multiline = flag("multiline") ?: false,
+            danger = flag("danger") ?: false,
+            timeoutMs = timeoutMs,
+        )
+        return Result.success(spec)
+    }
+
+    private fun pluginDialogAnswerJson(spec: PluginDialogSpec, ans: PluginDialogAnswer): JsonObject {
+        val custom = ans.customText.trim()
+        // 单选 / 提问：自定义文本优先，此时忽略预设选项（与界面行为一致）；多选保留所选项并附加自定义文本
+        val rawSelected = if (custom.isNotEmpty() && (spec.type == PluginDialogType.SELECT || spec.type == PluginDialogType.ASK)) {
+            emptyList()
+        } else {
+            ans.selected.toSet()
+        }
+        val selected = spec.options.filter { it.id in rawSelected }.map { it.id }
+        val labels = spec.options.filter { it.id in rawSelected }.map { it.label }
+        val input = ans.input
+        val answerText = when (spec.type) {
+            PluginDialogType.ASK -> custom.ifEmpty { labels.firstOrNull().orEmpty() }
+            PluginDialogType.INPUT -> input
+            PluginDialogType.SELECT -> custom.ifEmpty { labels.firstOrNull().orEmpty() }
+            PluginDialogType.MULTI_SELECT -> {
+                val joined = labels.joinToString("、")
+                when {
+                    custom.isNotEmpty() && joined.isNotEmpty() -> joined + "；" + custom
+                    custom.isNotEmpty() -> custom
+                    else -> joined
+                }
+            }
+            else -> ""
+        }
+        val value = when (spec.type) {
+            PluginDialogType.INPUT -> input
+            PluginDialogType.SELECT, PluginDialogType.ASK -> custom.ifEmpty { selected.firstOrNull().orEmpty() }
+            PluginDialogType.MULTI_SELECT -> if (custom.isNotEmpty()) custom else selected.joinToString(",")
+            else -> ""
+        }
+        val confirmed = ans.confirmed && !ans.cancelled && !ans.timedOut
+        return buildJsonObject {
+            put("confirmed", confirmed)
+            put("answered", confirmed)
+            put("cancelled", ans.cancelled || ans.timedOut)
+            put("timedOut", ans.timedOut)
+            put("value", value)
+            put("text", answerText)
+            put("input", input)
+            put("customText", custom)
+            put("choice", selected.firstOrNull().orEmpty())
+            put("selected", buildJsonArray { selected.forEach { add(JsonPrimitive(it)) } })
+            put("labels", buildJsonArray { labels.forEach { add(JsonPrimitive(it)) } })
         }
     }
 

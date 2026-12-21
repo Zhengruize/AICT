@@ -395,7 +395,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Info,
                     title = "AI Chat Terminal",
-                    subtitle = "版本 4.0.0 · 协议、工具、插件、存储与隐私说明",
+                    subtitle = "版本 4.1.0 · 协议、工具、插件、存储与隐私说明",
                     onClick = { vm.openAbout() },
                 )
             }

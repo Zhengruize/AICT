@@ -133,6 +133,8 @@ AICT.registerTool({
 | `ctx.storage.remove(key)` | 删除键 |
 | `ctx.log(message)` | 写入插件日志（插件详情页可见） |
 | `ctx.notify(message)` | 在应用内弹出提示 |
+| `ctx.ui.dialog(spec)` | 弹出插件对话框并阻塞等待用户响应，返回回答对象（见 9.6，需要 `ui` 权限） |
+| `ctx.ui.ask(question, options?, opts?)` | 向用户发起阻塞式提问，支持预设选项与自定义文本（见 9.6，需要 `ui` 权限） |
 
 `ctx.http(req)` 请求对象：
 
@@ -511,14 +513,14 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 4.0.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.1.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 
 
 ---
 
-## 9. V4：全权限、全组件扩展接口与权限矩阵（4.0.0）
+## 9. V4：全权限、全组件扩展接口与权限矩阵（4.0.0 起，4.1.0 新增对话框）
 
 ### 9.1 权限清单与默认规则
 
@@ -597,6 +599,8 @@ JS 中既可 `AICT.host(method, args)`，也可使用封装好的命名空间；
 | `files.stat` | `{path}` | `{path,name,isDir,isFile,size,lastModified}` | `filesystem` |
 | `ui.notify` | `{message}` | `{}`（应用内提示） | `ui` |
 | `ui.setThemeColor` | `{color:"#RRGGBB"}` | 颜色字符串（写入自定义主色） | `ui` |
+| `ui.dialog` | 对话框 spec（`type`、`title`、`message`、`options`、`confirmText`、`cancelText`、`defaultValue`、`placeholder`、`allowCustom`、`multiline`、`timeoutMs` 等，见 9.6） | 回答对象 `{confirmed,answered,cancelled,timedOut,value,text,input,customText,choice,selected,labels}` | `ui` |
+| `ui.ask` | `{question|title, message?, options?, allowCustom?, placeholder?, timeoutMs?}` 或与 `ui.dialog` 相同字段 | 回答对象；`text` 为最终回答（自定义文本优先于预设选项） | `ui` |
 | `plugins.list` | `{}` | `[{id,name,version,runtime,enabled,error}]` | `plugins` |
 | `plugins.install` | `{path}`（仅限 `filesDir/plugin-files/` 下的 zip，即插件 `ctx.files` 的 `~/` 目录） | `{status:"pending_confirmation",message,manifest:{id,name,version,runtime,permissions}}`；校验清单并弹出应用内安装确认框，用户点同意后才真正安装 | `plugins` |
 
@@ -627,6 +631,7 @@ AICT.registerTool({
 | `generateTitle` 钩子 | `AICT.registerHook("generateTitle", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{title:"..."}` 直接作为会话标题（无需 API Key，覆盖内置标题生成） |
 | 事件钩子 | `AICT.registerHook(event, fn)` | `hooks` + 钩子开关 | 已触发事件：`onUserMessage`、`onReply`、`onSessionCreate`、`onSessionDelete`；也可注册自定义事件名，通过宿主 `AICT.host` 无内置触发。事件只观察不阻断 |
 | HTML 面板 | `panels` + `AICT.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
+| 对话框 / 提问 | `ctx.ui.dialog(spec)` / `ctx.ui.ask(...)`（或宿主 API） | `ui` + 0 个额外功能开关 | 全局原生 Material 3 对话框；阻塞插件调用直到用户响应或超时，见 9.6 |
 | 动作按钮 | `AICT.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
 | 主题预设 | `AICT.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
 | DEX 原生扩展 | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API |
@@ -639,3 +644,56 @@ AICT.registerTool({
 - **权限**：14 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、插件管理、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
 - **功能开关**：按类别列出该插件注册的每个工具、工作流钩子、面板、提供商预设、自定义协议、界面动作与主题，逐项开关；
 - 所有开关立即持久化到 `installed.json` 并即时影响运行中的调用；`java`/`dex` 变化会重新加载插件运行时。
+
+### 9.6 插件对话框与阻塞式提问（4.1.0）
+
+插件可以弹出**应用原生 Material 3 对话框**并**阻塞等待用户响应**；对话框挂载在应用根节点，在任意页面都会显示。需要 `ui` 权限（`ctx.ui.*` 与宿主 API `ui.dialog` / `ui.ask` 共用；权限关闭后调用直接报错）。同一时刻只允许一个插件对话框，重复调用会返回错误。
+
+```js
+// 阻塞式提问：预设选项 + 自定义文本
+var ans = ctx.ui.ask("你想把结果保存到哪里？", [
+  { id: "draft", label: "存为草稿", description: "只写入当前会话草稿" },
+  { id: "file", label: "导出文件" }
+], { allowCustom: true, placeholder: "或者直接输入路径/说明", timeoutMs: 120000 });
+// ans: { confirmed, answered, cancelled, timedOut, text, value, choice, selected, labels, customText, input }
+if (ans.answered) ctx.notify("你选择了：" + ans.text);
+```
+
+```js
+// 通用对话框：info / confirm / input / select / multiSelect / ask
+var r = ctx.ui.dialog({
+  type: "confirm",            // info | confirm | input | select | multiSelect | ask（也接受 alert/text/single/multi/question 等别名）
+  title: "删除全部记录？",
+  message: "该操作不可撤销。",
+  confirmText: "删除", cancelText: "取消", danger: true
+});
+if (r.confirmed) { /* ... */ }
+
+var q = ctx.ui.dialog({ type: "select", title: "选择语言", options: ["中文", "English"], defaultValue: "中文" });
+// q.value = 选项 id（字符串选项的 id 即文本），q.labels = ["中文"]
+
+var f = ctx.ui.dialog({ type: "input", title: "你的名字", placeholder: "请输入", multiline: false });
+// f.confirmed, f.value / f.input
+```
+
+**对话框类型**
+
+| type | 说明 | `confirmed` 时的回答 |
+| --- | --- | --- |
+| `info` | 标题 + 说明 + 单个确认按钮 | `value/text` 为空 |
+| `confirm` | 确认/取消（`danger:true` 仅影响按钮语义提示） | `value/text` 为空 |
+| `input` | 单行/多行文本输入（`defaultValue`、`placeholder`、`multiline`） | `input`；`value = input` |
+| `select` | 单选列表；`options:[{id,label,description?}]` 或字符串数组；可选 `allowCustom` | `selected`(1 项)、`choice`、`labels`；`value` 为 id（自定义文本非空时 `value=customText`，`text=customText`） |
+| `multiSelect` | 多选列表（Checkbox），可选 `allowCustom` | `selected`(按选项顺序)、`labels`；`text` 为标签以「、」连接，若填了自定义文本则以「；」拼接 |
+| `ask` | 提问 + 预设选项 + 可选自定义文本（`allowCustom` 默认 `true`） | `text` 为最终回答：自定义文本优先，否则为所选标签；`choice` 为所选 id；`value` 同理 |
+
+**字段说明**
+
+- `title`（必填或默认）、`message`（`ask` 时可用 `question`）、`confirmText` / `cancelText`、`placeholder`、`defaultValue`、`multiline`、`danger`。
+- `options`：最多 30 项，元素可为字符串或 `{id,label,description}`；id 重复会被忽略。
+- `allowCustom`：是否显示「其他（自定义回答）」输入框；`ask` 默认 `true`，其它类型默认 `false`。`customLabel` 可改自定义输入框标题。
+- `timeoutMs`：等待用户回答的超时时间，默认 `120000`，范围 `5000–300000`（5 秒–5 分钟）。超时或用户取消返回 `{confirmed:false, cancelled:true, timedOut:true/false}`；用户点确认但未作答不会发生（`select`/`multiSelect`/`ask` 在未选择且未输入时确认按钮禁用）。
+- 阻塞调用期间 JS 执行超时暂停计时，用户思考时间不会导致插件工具 25 秒超时；对话框自身受 `timeoutMs` 限制。
+- 也可直接调用宿主 API：`AICT.host("ui.dialog", spec)` / `AICT.host("ui.ask", {...})`（DEX 用 `host.call("ui.dialog", argsJson)`），返回同样的回答 JSON；`AICT.ui.dialog` / `AICT.ui.ask` 为 JS 快捷别名。
+- 在面板 HTML 内仍通过 `AictPanel.call` 调用插件处理器，再由处理器使用 `ctx.ui.dialog/ask`（WebView 桥接线程会被阻塞直到用户回答）。
+
