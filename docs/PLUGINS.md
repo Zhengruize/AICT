@@ -513,7 +513,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 4.2.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.3.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 
@@ -633,6 +633,7 @@ AICT.registerTool({
 | HTML 面板 | `panels` + `AICT.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
 | 对话框 / 提问 | `ctx.ui.dialog(spec)` / `ctx.ui.ask(...)`（或宿主 API） | `ui` + 0 个额外功能开关 | 全局原生 Material 3 对话框；阻塞插件调用直到用户响应或超时，见 9.6 |
 | 动作按钮 | `AICT.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
+| 提供商页分类 | `AICT.registerCategory({id,title,subtitle?,description?,panel?,entries?,onEntry?})` | `ui` + 分类开关 | 在「提供商」页顶部切换条新增任意分类：`entries` 渲染条目列表（点击调用 `onEntry(entryId, ctx)`，可返回 `{message}` 或 `{panel:"面板id"}`）；填写 `panel` 时直接把该插件 HTML 面板嵌入分类页（见 9.7） |
 | 主题预设 | `AICT.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
 | DEX 原生扩展 | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API |
 
@@ -698,3 +699,42 @@ var f = ctx.ui.dialog({ type: "input", title: "你的名字", placeholder: "请�
 - 在面板 HTML 内仍通过 `AictPanel.call` 调用插件处理器，再由处理器使用 `ctx.ui.dialog/ask`（WebView 桥接线程会被阻塞直到用户回答）。
 - AICT 本体 4.2.0 起还内置原生工具 `ask_user`（模型可直接调用，不依赖插件），与 `ui.ask` 共用同一套原生提问对话框；插件内也可用 `ctx.tools.call("ask_user", {question, options?})` 复用。
 
+### 9.7 插件自定义分类：扩展「提供商」页（4.3.0）
+
+「提供商」页顶部是 `模型 / 搜索` 切换条；插件可通过 `AICT.registerCategory` 继续追加任意分类，把「提供商」页变成可扩展的统一管理页。需要 `ui` 权限；每个分类在权限矩阵「功能开关 → 提供商页分类」中可单独关闭。
+
+```js
+AICT.registerCategory({
+  id: "images",                 // 分类 id（插件内唯一）
+  title: "图像服务",            // 顶部切换条上的名称
+  subtitle: "可选说明",         // 分类页顶部说明（可选）
+  description: "",
+  // 方式一：条目列表（推荐）
+  entries: [
+    { id: "dalle", title: "DALL·E", subtitle: "api.openai.com", badge: "已配置", description: "OpenAI 图像生成" },
+    { id: "flux",  title: "Flux",    subtitle: "自建端点",      badge: "本地" }
+  ],
+  onEntry: function (entryId, ctx) {
+    // 点击条目时调用，可读写配置/存储、调用宿主 API、弹对话框等
+    if (entryId === "dalle") {
+      ctx.ui.notify("已选择 DALL·E");
+      return { message: "已选择 DALL·E" };        // 作为界面提示
+    }
+    return { panel: "image_panel" };               // 或跳转/打开指定插件面板
+  }
+});
+
+// 方式二：直接嵌入 HTML 面板（完全自定义界面）
+AICT.registerCategory({
+  id: "custom_panel",
+  title: "自定义工具",
+  panel: "main"                 // 指向 manifest.panels 中的面板 id（需在 manifest 声明该面板并授予 ui 权限）
+});
+```
+
+要点：
+
+- 条目元数据在插件 `describe` 阶段上报并持久化在 `PluginInfo.categories`；`onEntry` 在每次点击时通过 `AICT` 脚本分发调用（模式 `category`，`onInvoke("category", "分类id/条目id", payload)` 供 DEX 插件使用）。
+- `panel` 非空时分类页直接嵌入该插件的 HTML 面板（与插件详情中打开的面板共用同一套 `AictPanel` 桥与权限校验）；面板被权限矩阵关闭或文件缺失时显示不可用提示。
+- 分类仅在插件启用、具备 `ui` 权限且分类功能开关开启时出现在「提供商」页；「模型 / 搜索」两个内置分类始终在。
+- 宿主 API 中 `PluginInfo.categories` / `PluginInfo.featureEnabled("category", id)` / `PluginManager.invokeCategory(pluginId, categoryId, entryId)` 提供同样的能力；JS 侧还可用 `ctx.tools.call` 等方式在 `onEntry` 中复用全部宿主能力。

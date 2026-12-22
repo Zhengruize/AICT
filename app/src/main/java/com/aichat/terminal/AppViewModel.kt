@@ -102,7 +102,6 @@ sealed interface Route {
     data class Tabs(val tab: Tab) : Route
     data class Chat(val sessionId: String) : Route
     data class ProviderEdit(val providerId: String) : Route
-    data object SearchProviders : Route
     data class SearchProviderEdit(val searchId: String) : Route
     data object About : Route
     data object Plugins : Route
@@ -125,6 +124,8 @@ data class AppUiState(
     val session: ChatSession? = null,
     val route: Route = Route.Tabs(Tab.CHATS),
     val plugins: List<PluginInfo> = emptyList(),
+    /** 「提供商」页顶部切换条当前分类：models / search / plugin:<pluginId>:<categoryId> */
+    val providersCategory: String = "models",
     val pendingPluginInstall: PendingPluginInstall? = null,
     /** 插件通过 ui.dialog / ui.ask 弹出的阻塞式对话框（根节点全局渲染） */
     val pluginDialog: PluginDialogRequest? = null,
@@ -380,12 +381,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(route = Route.Tabs(tab)) }
     }
 
+    /** 切换「提供商」页顶部的分类（models / search / plugin:<插件id>:<分类id>）。 */
+    fun selectProvidersCategory(category: String) {
+        _state.update {
+            if (it.route is Route.Tabs && (it.route as Route.Tabs).tab == Tab.PROVIDERS) {
+                it.copy(providersCategory = category)
+            } else {
+                it.copy(route = Route.Tabs(Tab.PROVIDERS), providersCategory = category)
+            }
+        }
+    }
+
     fun back() {
         when (val r = _state.value.route) {
             is Route.Chat -> leaveChat()
             is Route.ProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS)) }
-            is Route.SearchProviders -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
-            is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.SearchProviders) }
+            is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS), providersCategory = "search") }
             is Route.About -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.Plugins -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.PluginDetail -> _state.update { it.copy(route = Route.Plugins) }
@@ -616,7 +627,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.2.0")
+                        put("versionName", "4.3.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -1258,6 +1269,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * 点击「提供商」页插件自定义分类中的条目：调用插件 onEntry(entryId, ctx)。
+     * 插件返回 JSON 时可带 message（提示）或 panel/openPanel（打开对应插件面板）；返回纯文本则直接提示。
+     */
+    fun runPluginCategoryEntry(pluginId: String, categoryId: String, entryId: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { pluginManager.invokeCategory(pluginId, categoryId, entryId, "{}") }
+                    .getOrElse { Result.failure(it) }
+            }
+            res.onSuccess { raw ->
+                val text = raw.trim()
+                val obj = runCatching { pluginJson.parseToJsonElement(text).jsonObject }.getOrNull()
+                val panel = ((obj?.get("panel") ?: obj?.get("openPanel")) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val message = ((obj?.get("message")) as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: if (obj == null) text else ""
+                if (panel.isNotEmpty()) openPluginPanel(pluginId, panel)
+                if (message.isNotEmpty()) toast(message)
+            }.onFailure { e ->
+                toast("插件分类操作失败：${e.message ?: "未知错误"}")
+            }
+        }
+    }
+
     fun pluginPanelConfigJson(pluginId: String): String = pluginManager.panelGetConfigJson(pluginId)
     fun pluginPanelStorageGet(pluginId: String, key: String): String? = pluginManager.panelStorageGet(pluginId, key)
     fun pluginPanelStorageSet(pluginId: String, key: String, value: String) = pluginManager.panelStorageSet(pluginId, key, value)
@@ -1266,7 +1301,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun pluginPanelNotify(message: String) = pluginManager.panelNotify(message)
 
     fun openSearchProviders() {
-        _state.update { it.copy(route = Route.SearchProviders) }
+        _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS), providersCategory = "search") }
     }
 
     fun openSearchProviderEdit(searchId: String) {
@@ -1276,9 +1311,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 从会话页 / 设置页进入联网搜索管理（会正确结束当前会话的流式输出） */
     fun openSearchProvidersFromChat() {
         val st = _state.value
-        val target: Route = Route.SearchProviders
+        val target: Route = Route.Tabs(Tab.PROVIDERS)
         if (st.route !is Route.Chat) {
-            _state.update { it.copy(route = target) }
+            _state.update { it.copy(route = target, providersCategory = "search") }
             return
         }
         val job = streamJob
@@ -1286,11 +1321,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             stopGeneration()
             viewModelScope.launch {
                 runCatching { job.join() }
-                _state.update { it.copy(route = target, session = null) }
+                _state.update { it.copy(route = target, session = null, providersCategory = "search") }
                 refreshSessions()
             }
         } else {
-            _state.update { it.copy(route = target, session = null) }
+            _state.update { it.copy(route = target, session = null, providersCategory = "search") }
             refreshSessions()
         }
     }
@@ -1465,6 +1500,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val sp = _state.value.searchProviders.firstOrNull { it.id == id } ?: return
         updateSettings { it.copy(searchProviderId = id) }
         toast("已切换搜索服务：${sp.name}")
+    }
+
+    /** 新增一个自定义搜索服务（选择 DeepSeek / Tavily 兼容接口），写入列表后打开编辑页。 */
+    fun addSearchProvider(kind: SearchProviderKind): String {
+        val st = _state.value
+        val baseName = if (kind == SearchProviderKind.DEEPSEEK) "自定义搜索" else "自定义 Tavily"
+        var name = baseName
+        var n = 2
+        while (st.searchProviders.any { it.name == name }) {
+            name = "$baseName $n"
+            n++
+        }
+        val id = "search_${kind.name.lowercase()}_" + newId().take(6)
+        val sp = SearchProviderConfig(
+            id = id,
+            kind = kind,
+            name = name,
+            baseUrl = if (kind == SearchProviderKind.DEEPSEEK) Presets.DEEPSEEK_SEARCH_BASE else Presets.TAVILY_SEARCH_BASE,
+            maxResults = 5,
+        )
+        _state.update {
+            it.copy(
+                searchProviders = it.searchProviders + sp,
+                route = Route.SearchProviderEdit(id),
+                providersCategory = "search",
+            )
+        }
+        persistConfig()
+        return id
+    }
+
+    /** 删除自定义搜索服务（至少保留一个）；若删的是当前使用项则自动切换到第一个。 */
+    fun deleteSearchProvider(id: String): Boolean {
+        val st = _state.value
+        if (st.searchProviders.size <= 1) {
+            toast("至少保留一个搜索服务")
+            return false
+        }
+        if (st.searchProviders.none { it.id == id }) return false
+        val list = st.searchProviders.filterNot { it.id == id }
+        runCatching { secrets.remove("search:$id") }
+        searchKeyCache.remove(id)
+        var settings = st.settings
+        if (settings.searchProviderId == id) settings = settings.copy(searchProviderId = list.first().id)
+        _state.update { it.copy(searchProviders = list, settings = settings) }
+        persistConfig()
+        toast("搜索服务已删除")
+        return true
     }
 
     suspend fun testSearch(provider: SearchProviderConfig, apiKey: String, query: String): Result<List<SearchResult>> =
@@ -1650,11 +1733,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (useSearch) {
             val sp = currentSearchProvider()
             if (sp == null) {
-                toast("请先在 设置 → 联网搜索 中配置搜索服务")
+                toast("请先在 提供商 → 搜索 中配置搜索服务")
                 return false
             }
             if (searchKey(sp).isBlank()) {
-                toast("「${sp.name}」尚未设置 API Key，请先在 设置 → 联网搜索 中配置")
+                toast("「${sp.name}」尚未设置 API Key，请先在 提供商 → 搜索 中配置")
                 return false
             }
         }
@@ -1801,7 +1884,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (useSearch) {
             val sp = currentSearchProvider()
             if (sp == null || searchKey(sp).isBlank()) {
-                toast("联网搜索服务尚未设置 API Key，请先在 设置 → 联网搜索 中配置")
+                toast("联网搜索服务尚未设置 API Key，请先在 提供商 → 搜索 中配置")
                 return
             }
         }
@@ -2291,7 +2374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 Tooling.WEBSEARCH -> {
                     val query = args.str("query").ifBlank { currentUserText().take(200) }
                     val sp = currentSearchProvider()
-                    if (sp == null) return errorRun(callId, call, "未配置搜索服务，请在 设置 → 联网搜索 中配置")
+                    if (sp == null) return errorRun(callId, call, "未配置搜索服务，请在 提供商 → 搜索 中配置")
                     if (query.isBlank()) return errorRun(callId, call, "query 不能为空")
                     val started = System.currentTimeMillis()
                     val res = SearchClient.search(

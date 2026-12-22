@@ -58,6 +58,7 @@ data class PluginGrants(
     val disabledProtocols: List<String> = emptyList(),
     val disabledActions: List<String> = emptyList(),
     val disabledThemes: List<String> = emptyList(),
+    val disabledCategories: List<String> = emptyList(),
 )
 
 @Serializable
@@ -126,6 +127,31 @@ data class PluginActionPreset(
     val placement: String = "settings",
 )
 
+/** 「提供商」页里插件自定义分类下的一个条目（点击后回调插件 onEntry）。 */
+@Serializable
+data class PluginCategoryEntry(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val description: String = "",
+    val badge: String = "",
+)
+
+/**
+ * 插件在「提供商」页顶部切换条里注册的自定义分类：
+ * - entries：插件定义的条目列表，点击某项时调用插件 onEntry(entryId, ctx)；
+ * - panel：非空时直接把该插件的 HTML 面板嵌入分类页（与 manifest.panels 对应），适合完全自定义的界面。
+ */
+@Serializable
+data class PluginCategoryPreset(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val description: String = "",
+    val panel: String = "",
+    val entries: List<PluginCategoryEntry> = emptyList(),
+)
+
 @Serializable
 data class PluginThemePreset(
     val id: String = "",
@@ -165,6 +191,7 @@ data class PluginInfo(
     val protocols: List<PluginProtocolPreset> = emptyList(),
     val actions: List<PluginActionPreset> = emptyList(),
     val themes: List<PluginThemePreset> = emptyList(),
+    val categories: List<PluginCategoryPreset> = emptyList(),
     val error: String? = null,
     val logs: List<String> = emptyList(),
 ) {
@@ -205,7 +232,7 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     "sessions" -> "列出、读取、创建、修改、删除会话与消息"
     "settings" -> "读取与修改应用设置（主题、默认模型、提示词等）"
     "search" -> "读写搜索服务配置与 Key、调用搜索"
-    "ui" -> "HTML 面板、对话框与阻塞式提问（ui.dialog / ui.ask）、聊天/设置动作按钮、主题扩展"
+    "ui" -> "HTML 面板、对话框与阻塞式提问（ui.dialog / ui.ask）、聊天/设置动作按钮、主题扩展、提供商页自定义分类"
     "storage" -> "读写插件私有键值存储（ctx.storage）"
     "core" -> "覆盖核心行为（标题生成、Markdown 文本钩子等）"
     "plugins" -> "列出已安装插件、暂存并通过安装确认对话框导入新的插件 zip（安装仍需用户点确认）"
@@ -224,7 +251,7 @@ fun pluginPermissionLabel(raw: String): String {
     return when (key) {
         "network" -> "发起网络请求$suffix"
         "storage" -> "读写本插件的私有存储$suffix"
-        "ui" -> "提供配置界面 / HTML 面板$suffix"
+        "ui" -> "提供配置界面 / HTML 面板 / 自定义分类$suffix"
         "tools" -> "注册工具供模型调用$suffix"
         "providers" -> "注册模型提供商预设$suffix"
         "hooks", "workflow" -> "在请求前 / 工具后注入工作流钩子$suffix"
@@ -285,6 +312,7 @@ fun PluginInfo.featureEnabled(kind: String, id: String): Boolean {
         "protocol" -> grants.disabledProtocols
         "action" -> grants.disabledActions
         "theme" -> grants.disabledThemes
+        "category" -> grants.disabledCategories
         else -> emptyList()
     }
     return id !in disabled

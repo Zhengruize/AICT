@@ -139,28 +139,23 @@ class WebSearchSmokeTest {
                 exists("AI Chat Terminal") && (exists("开始新对话") || exists("新对话"))
             }
 
-            // 0. 设置中改搜索端点（在设置里切换搜索服务，聊天页不再切换服务）
-            clickExact("设置")
-            waitText("搜索服务")
-            // 设置页较长，先滚动到「搜索服务」入口卡片再点击
-            rule.onNode(hasText("搜索服务") and hasClickAction()).performScrollTo().performClick()
-            rule.waitForIdle()
-            rule.waitUntil(timeoutMillis = 10_000) {
-                rule.onAllNodes(hasText("编辑参数") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
-            }
-            rule.onAllNodes(hasText("编辑参数") and hasClickAction())[0].performClick()
+            // 0. 提供商 → 搜索：改 DeepSeek 搜索端点（搜索服务已移到提供商页，与模型并列切换）
+            clickExact("提供商")
+            waitText("模型")
+            clickExact("搜索")
+            waitText("DeepSeek 搜索")
+            waitText("Tavily")
+            rule.onAllNodes(hasText("DeepSeek 搜索") and hasClickAction())[0].performClick()
             rule.waitForIdle()
             waitText("编辑搜索服务")
             rule.onNode(hasSetTextAction() and hasText("搜索端点 URL"))
                 .performTextReplacement("http://127.0.0.1:$port/v1/tools/search")
             clickExact("保存")
             waitText("当前使用")
-            rule.onNodeWithContentDescription("返回").performClick()
             rule.waitForIdle()
-            waitText("DeepSeek 搜索 / Tavily")
 
-            // 1. 提供商 → DeepSeek：填本地 Base URL 与 API Key
-            clickExact("提供商")
+            // 1. 切回模型 → DeepSeek：填本地 Base URL 与 API Key
+            clickExact("模型")
             waitText("DeepSeek")
             clickFirst("DeepSeek")
             waitText("编辑提供商")

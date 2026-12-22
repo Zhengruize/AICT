@@ -28,6 +28,7 @@ internal data class RuntimeDiscovery(
     val protocols: List<PluginProtocolPreset> = emptyList(),
     val actions: List<PluginActionPreset> = emptyList(),
     val themes: List<PluginThemePreset> = emptyList(),
+    val categories: List<PluginCategoryPreset> = emptyList(),
 )
 
 /** 运行期与宿主交互的能力集合（网络白名单、配置、私有存储、日志/提示、注册收集）。 */
@@ -53,6 +54,7 @@ internal interface PluginRuntime {
     fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?>
     fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String>
     fun invokeAction(actionId: String, ctxJson: String): Result<String>
+    fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String>
     fun close()
 }
 
@@ -70,6 +72,7 @@ internal class DiscoveryCollector {
     val protocols = LinkedHashMap<String, PluginProtocolPreset>()
     val actions = LinkedHashMap<String, PluginActionPreset>()
     val themes = LinkedHashMap<String, PluginThemePreset>()
+    val categories = LinkedHashMap<String, PluginCategoryPreset>()
 
     fun registerTool(metaJson: String) {
         val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
@@ -153,6 +156,43 @@ internal class DiscoveryCollector {
             background = obj.strOf("background").trim(),
         )
     }
+
+    fun registerCategory(metaJson: String) {
+        val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
+        val id = obj.strOf("id").trim().take(40)
+        if (id.isEmpty()) return
+        val entries = ArrayList<PluginCategoryEntry>()
+        (obj["entries"] as? JsonArray)?.forEachIndexed { idx, el ->
+            if (entries.size >= 50) return@forEachIndexed
+            val entry = when (el) {
+                is JsonPrimitive -> {
+                    val s = el.contentOrNull?.trim().orEmpty()
+                    if (s.isEmpty()) null else PluginCategoryEntry(id = s.take(60), title = s.take(80))
+                }
+                is JsonObject -> {
+                    val eid = el.strOf("id").trim().ifBlank { "entry" + (idx + 1) }.take(60)
+                    val title = el.strOf("title").trim().ifBlank { eid }.take(80)
+                    PluginCategoryEntry(
+                        id = eid,
+                        title = title,
+                        subtitle = el.strOf("subtitle").trim().take(160),
+                        description = el.strOf("description").trim().take(400),
+                        badge = el.strOf("badge").trim().take(40),
+                    )
+                }
+                else -> null
+            } ?: return@forEachIndexed
+            if (entries.none { it.id == entry.id }) entries.add(entry)
+        }
+        categories[id] = PluginCategoryPreset(
+            id = id,
+            title = obj.strOf("title").trim().take(40).ifBlank { id },
+            subtitle = obj.strOf("subtitle").trim().take(120),
+            description = obj.strOf("description").trim().take(400),
+            panel = obj.strOf("panel").trim().take(60),
+            entries = entries,
+        )
+    }
 }
 
 private fun JsonObject.strOf(key: String): String = this[key]?.let { el ->
@@ -200,6 +240,10 @@ internal class PluginJsRuntimeInstance(
                 }
                 "registerTheme" -> {
                     if (mode == "describe") collector?.registerTheme(argsJson)
+                    "ok"
+                }
+                "registerCategory" -> {
+                    if (mode == "describe") collector?.registerCategory(argsJson)
                     "ok"
                 }
                 "getConfig" -> ops.configJson()
@@ -272,6 +316,7 @@ internal class PluginJsRuntimeInstance(
                 protocols = collector.protocols.values.toList(),
                 actions = collector.actions.values.toList(),
                 themes = collector.themes.values.toList(),
+                categories = collector.categories.values.toList(),
             )
         }
     }
@@ -343,6 +388,16 @@ internal class PluginJsRuntimeInstance(
         return invoke("action", payload, timeoutMs = 60_000L)
     }
 
+    override fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String> {
+        val dataEl = runCatching { runtimeJson.parseToJsonElement(dataJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("categoryId", categoryId)
+            put("entryId", entryId)
+            put("data", dataEl)
+        }.toString()
+        return invoke("category", payload, timeoutMs = 60_000L)
+    }
+
     override fun close() = Unit
 }
 
@@ -377,6 +432,7 @@ internal class PluginDexRuntimeInstance(
         override fun registerProtocol(metaJson: String) = collector.registerProtocol(metaJson)
         override fun registerAction(metaJson: String) = collector.registerAction(metaJson)
         override fun registerTheme(metaJson: String) = collector.registerTheme(metaJson)
+        override fun registerCategory(metaJson: String) = collector.registerCategory(metaJson)
     }
 
     private fun ensureRegisteredLocked(): Pair<AictDexPlugin, DiscoveryCollector> {
@@ -410,6 +466,7 @@ internal class PluginDexRuntimeInstance(
                 protocols = col.protocols.values.toList(),
                 actions = col.actions.values.toList(),
                 themes = col.themes.values.toList(),
+                categories = col.categories.values.toList(),
             )
         }
     }
@@ -448,6 +505,13 @@ internal class PluginDexRuntimeInstance(
         runCatching {
             val (plugin, _) = ensureRegisteredLocked()
             plugin.onInvoke("action", actionId, ctxJson.ifBlank { "{}" }) ?: ""
+        }
+    }
+
+    override fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String> = synchronized(lock) {
+        runCatching {
+            val (plugin, _) = ensureRegisteredLocked()
+            plugin.onInvoke("category", "$categoryId/$entryId", dataJson.ifBlank { "{}" }) ?: ""
         }
     }
 

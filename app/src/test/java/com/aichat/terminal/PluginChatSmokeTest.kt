@@ -138,6 +138,8 @@ class PluginChatSmokeTest {
             rule.onNode(hasText("插件管理", substring = true) and hasClickAction()).performScrollTo().performClick()
             rule.waitForIdle()
             waitText("导入插件 (.zip)")
+            clickExact("示例插件")
+            waitText("文字工具箱")
             clickFirst("文字工具箱")
             waitText("文字工具箱  v1.0.0", timeout = 15_000)
             waitText("2 个工具")

@@ -82,173 +82,6 @@ import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchProvidersScreen(
-    vm: AppViewModel,
-    state: AppUiState,
-    snackbarHostState: SnackbarHostState,
-) {
-    BackHandler { vm.back() }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("联网搜索", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "DeepSeek 搜索 · Tavily",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { vm.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item(key = "intro") {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            "工作原理",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            "在会话输入栏打开「联网搜索」后，发送问题时会先检索网页，再把搜索结果与来源编号作为上下文交给当前模型回答；模型仍然只输出文本。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            items(state.searchProviders, key = { it.id }) { sp ->
-                SearchProviderCard(
-                    sp = sp,
-                    ownKey = vm.hasOwnSearchKey(sp.id),
-                    configured = vm.searchKeyConfigured(sp),
-                    deepSeekChatKeyConfigured = vm.keyConfigured(Presets.DEEPSEEK_ID),
-                    isCurrent = state.settings.searchProviderId == sp.id,
-                    onClick = { vm.openSearchProviderEdit(sp.id) },
-                    onSelect = { vm.selectSearchProvider(sp.id) },
-                )
-            }
-            item(key = "footnote") {
-                Text(
-                    "DeepSeek 搜索按成功请求次数计费（每千次 ¥5），可直接复用 DeepSeek 提供商的 API Key；" +
-                        "Tavily 在 tavily.com 注册后可获取 API Key，免费额度有限。所有 Key 均使用 Android Keystore 加密保存在本机。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp, start = 2.dp, end = 2.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchProviderCard(
-    sp: SearchProviderConfig,
-    ownKey: Boolean,
-    configured: Boolean,
-    deepSeekChatKeyConfigured: Boolean,
-    isCurrent: Boolean,
-    onClick: () -> Unit,
-    onSelect: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (sp.kind == SearchProviderKind.TAVILY) Icons.Default.TravelExplore else Icons.Default.Public,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(sp.name, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.width(6.dp))
-                        MiniBadge(sp.kind.label, active = false)
-                    }
-                    Text(
-                        text = sp.baseUrl,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val statusText = when {
-                    ownKey -> "Key 已设置"
-                    sp.kind == SearchProviderKind.DEEPSEEK && deepSeekChatKeyConfigured -> "复用 DeepSeek Key"
-                    else -> "未设置 Key"
-                }
-                MiniBadge(statusText, active = configured)
-                if (isCurrent) {
-                    Spacer(Modifier.width(6.dp))
-                    MiniBadge("当前使用", active = true)
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "每次 ${sp.maxResults} 条结果",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(
-                    onClick = onSelect,
-                    enabled = !isCurrent,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (isCurrent) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(if (isCurrent) "当前使用中" else "设为当前搜索")
-                }
-                OutlinedButton(
-                    onClick = onClick,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("编辑参数")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun SearchProviderEditScreen(
     vm: AppViewModel,
     state: AppUiState,
@@ -271,6 +104,10 @@ fun SearchProviderEditScreen(
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<List<SearchResult>?>(null) }
     var discardConfirm by remember { mutableStateOf(false) }
+    var deleteConfirm by remember { mutableStateOf(false) }
+    var advanced by remember(searchId) {
+        mutableStateOf(original.params.trim().ifBlank { "{}" } != "{}")
+    }
 
     val paramsOk = remember(paramsText) {
         runCatching { Json.parseToJsonElement(paramsText.ifBlank { "{}" }) is JsonObject }.getOrDefault(false)
@@ -393,10 +230,8 @@ fun SearchProviderEditScreen(
                     supportingText = {
                         SearchSupportText(
                             when (original.kind) {
-                                SearchProviderKind.DEEPSEEK ->
-                                    "完整端点，默认 ${Presets.DEEPSEEK_SEARCH_BASE}（自动补全 /v1/tools/search）"
-                                SearchProviderKind.TAVILY ->
-                                    "完整端点，默认 ${Presets.TAVILY_SEARCH_BASE}"
+                                SearchProviderKind.DEEPSEEK -> "默认 ${Presets.DEEPSEEK_SEARCH_BASE}"
+                                SearchProviderKind.TAVILY -> "默认 ${Presets.TAVILY_SEARCH_BASE}"
                             },
                         )
                     },
@@ -417,10 +252,8 @@ fun SearchProviderEditScreen(
                     supportingText = {
                         SearchSupportText(
                             when (original.kind) {
-                                SearchProviderKind.DEEPSEEK ->
-                                    "留空则复用 DeepSeek 提供商的 API Key；也可单独填写。仅加密保存在本机。"
-                                SearchProviderKind.TAVILY ->
-                                    "在 tavily.com 注册后获取（tvly-…）。仅加密保存在本机，不会上传到其它服务器。"
+                                SearchProviderKind.DEEPSEEK -> "留空则复用 DeepSeek 提供商的 Key"
+                                SearchProviderKind.TAVILY -> "在 tavily.com 获取；仅加密保存在本机"
                             },
                         )
                     },
@@ -441,7 +274,7 @@ fun SearchProviderEditScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("每次搜索返回条数", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "1–20 条，默认 5。条数越多，发送给模型的上下文越长。",
+                        "1–20 条，默认 5",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -470,39 +303,35 @@ fun SearchProviderEditScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = paramsText,
-                    onValueChange = { paramsText = it },
-                    label = { Text("其他请求参数（JSON，可留空）") },
-                    placeholder = {
-                        Text(
-                            when (original.kind) {
-                                SearchProviderKind.DEEPSEEK -> "{\"localization\": \"cn\"}"
-                                SearchProviderKind.TAVILY -> "{\"topic\": \"news\", \"search_depth\": \"advanced\"}"
-                            },
-                        )
-                    },
-                    isError = !paramsOk,
-                    supportingText = {
-                        SearchSupportText(
-                            if (paramsOk) {
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(if (advanced) "收起高级参数" else "高级参数（其他请求参数 JSON）")
+                }
+                if (advanced) {
+                    OutlinedTextField(
+                        value = paramsText,
+                        onValueChange = { paramsText = it },
+                        label = { Text("其他请求参数（JSON，可留空）") },
+                        placeholder = {
+                            Text(
                                 when (original.kind) {
-                                    SearchProviderKind.DEEPSEEK ->
-                                        "合并进搜索请求体（query 自动填写）：如 count、need_content、localization、ori_question"
-                                    SearchProviderKind.TAVILY ->
-                                        "合并进搜索请求体（query 自动填写）：如 search_depth、topic、include_answer、include_domains"
-                                }
-                            } else {
-                                "JSON 格式错误：必须是 JSON 对象"
-                            },
-                            isError = !paramsOk,
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    minLines = 2,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                                    SearchProviderKind.DEEPSEEK -> "{\"localization\": \"cn\"}"
+                                    SearchProviderKind.TAVILY -> "{\"topic\": \"news\", \"search_depth\": \"advanced\"}"
+                                },
+                            )
+                        },
+                        isError = !paramsOk,
+                        supportingText = {
+                            SearchSupportText(
+                                if (paramsOk) "合并进搜索请求体（query 自动填写）" else "JSON 格式错误：必须是 JSON 对象",
+                                isError = !paramsOk,
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        minLines = 2,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -520,12 +349,35 @@ fun SearchProviderEditScreen(
                 Text(if (testing) "正在搜索…" else "测试搜索")
             }
             Text(
-                "会用「今天的科技新闻」实际发起一次搜索；成功返回结果会计费（DeepSeek 搜索 / Tavily 均按请求计费）。",
+                "测试会实际发起一次搜索，可能产生费用。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
             )
+            if (state.searchProviders.size > 1) {
+                Spacer(Modifier.height(20.dp))
+                TextButton(
+                    onClick = { deleteConfirm = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("删除此搜索服务", color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
+    }
+
+    if (deleteConfirm) {
+        ConfirmDialog(
+            title = "删除搜索服务",
+            text = "将删除「${original.name}」及其保存的 API Key，不可恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { deleteConfirm = false },
+            onConfirm = {
+                deleteConfirm = false
+                if (vm.deleteSearchProvider(original.id)) vm.back()
+            },
+        )
     }
 
     if (discardConfirm) {

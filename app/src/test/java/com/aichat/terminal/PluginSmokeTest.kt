@@ -56,7 +56,8 @@ class PluginSmokeTest {
         rule.onNode(hasText("插件管理", substring = true) and hasClickAction()).performScrollTo().performClick()
         rule.waitForIdle()
         waitText("导入插件 (.zip)")
-        waitText("示例插件（一键安装）")
+        clickExact("示例插件")
+        waitText("示例插件")
 
         // 安装内置的文字工具箱示例（assets/sample-plugins/aict.sample.toolbox.zip）
         clickFirst("文字工具箱")

@@ -455,7 +455,7 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                             }
                         }
                     }
-                    // 会话级搜索模式与工具开关（搜索服务本身仍在全局设置中切换）
+                    // 会话级搜索模式与工具开关（搜索服务统一在「提供商 → 搜索」管理）
                     val enabledToolCount = listOf(
                         session.toolRunJs, session.toolAskUser,
                         session.toolDrawSvg, session.toolDrawChart, session.toolDrawFlow, session.toolViewAssets,

@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -113,16 +112,7 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = {
-                Column {
-                    Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "本地存储 · 多提供商 · 多模态",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
+            title = { Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge) },
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
@@ -141,12 +131,6 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 trailingIcon = { Icon(Icons.Default.ExpandMore, null, modifier = Modifier.size(16.dp)) },
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (provider != null && model != null) {
-                Spacer(Modifier.width(6.dp))
-                IconButton(onClick = { showParams = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Tune, contentDescription = "模型参数", modifier = Modifier.size(18.dp))
-                }
-            }
         }
         if (state.sessions.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -345,10 +329,7 @@ private fun SessionCard(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 10.dp)) {
                 Text(
-                    text = buildString {
-                        append("${meta.messageCount} 条消息")
-                        if (meta.tokens > 0) append(" · ${meta.tokens} tokens")
-                    },
+                    text = "${meta.messageCount} 条消息",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

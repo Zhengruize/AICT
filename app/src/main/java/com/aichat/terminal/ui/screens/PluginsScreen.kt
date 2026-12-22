@@ -46,6 +46,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,6 +57,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -92,6 +95,7 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.inspectPluginUri(uri)
     }
+    var showSamples by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -115,63 +119,43 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PluginSectionCard("导入与开发") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { picker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.height(40.dp),
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("导入插件 (.zip)")
-                    }
-                    OutlinedButton(
-                        onClick = { vm.openPluginDocs() },
-                        modifier = Modifier.height(40.dp),
-                    ) {
-                        Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("开发文档")
-                    }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { picker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("导入插件 (.zip)")
+                }
+                OutlinedButton(
+                    onClick = { vm.openPluginDocs() },
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("开发文档")
                 }
                 OutlinedButton(
                     onClick = { vm.openPluginPermissions() },
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    modifier = Modifier.height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
                     Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("权限与功能管理（按插件逐项开关）")
-                }
-                Text(
-                    "插件是一个 zip 包（plugin.json + JS 或 classes.dex + 可选 HTML 面板）。安装前会展示它声明的权限；JS 插件运行在受限沙箱中，DEX 插件在应用进程内运行、风险较高。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            PluginSectionCard("示例插件（一键安装）") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { vm.installSamplePlugin("aict.sample.toolbox.zip") },
-                        modifier = Modifier.height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) { Text("文字工具箱") }
-                    OutlinedButton(
-                        onClick = { vm.installSamplePlugin("aict.sample.provider.zip") },
-                        modifier = Modifier.height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) { Text("自定义提供商示例") }
+                    Text("权限与功能")
                 }
                 OutlinedButton(
-                    onClick = { vm.installSamplePlugin("aict.sample.dex.zip") },
+                    onClick = { showSamples = true },
                     modifier = Modifier.height(38.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
-                ) { Text("DEX 示例（高风险，实验）") }
-                Text(
-                    "文字工具箱：注册 word_count / text_transform 插件工具、beforeRequest/afterTool 钩子、配置表单与 HTML 面板；提供商示例：注册一个 OpenAI 兼容的提供商预设；DEX 示例：原生 classes.dex 注册 shout 工具与 beforeRequest 钩子（需确认高风险提示）。安装后可在「提供商」、会话工具下拉框或插件详情中看到效果。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                ) { Text("示例插件") }
             }
 
             Text(
@@ -199,6 +183,58 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
         }
     }
 
+    if (showSamples) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showSamples = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("示例插件", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "安装后可在插件详情中查看效果；DEX 示例为高风险实验功能。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SamplePluginRow("文字工具箱", "插件工具、钩子、配置表单与 HTML 面板") {
+                    showSamples = false
+                    vm.installSamplePlugin("aict.sample.toolbox.zip")
+                }
+                SamplePluginRow("自定义提供商示例", "注册一个 OpenAI 兼容的提供商预设") {
+                    showSamples = false
+                    vm.installSamplePlugin("aict.sample.provider.zip")
+                }
+                SamplePluginRow("DEX 示例（高风险）", "原生 classes.dex 注册工具与钩子") {
+                    showSamples = false
+                    vm.installSamplePlugin("aict.sample.dex.zip")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SamplePluginRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("安装", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
 }
 
 @Composable
@@ -283,6 +319,7 @@ private fun PluginSummaryCard(info: PluginInfo, vm: AppViewModel) {
                 if (info.protocols.isNotEmpty()) add("${info.protocols.size} 个自定义协议")
                 if (info.actions.isNotEmpty()) add("${info.actions.size} 个动作")
                 if (info.themes.isNotEmpty()) add("${info.themes.size} 个主题")
+                if (info.categories.isNotEmpty()) add("${info.categories.size} 个分类")
                 if (m.settings.isNotEmpty()) add("${m.settings.size} 项配置")
             }.joinToString(" · ")
             if (summary.isNotEmpty()) {
@@ -589,6 +626,29 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                 }
             }
 
+            if (info.categories.isNotEmpty()) {
+                PluginSectionCard("提供商页分类") {
+                    info.categories.forEach { cat ->
+                        val on = info.permissionGranted("ui") && info.featureEnabled("category", cat.id)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(cat.title + if (on) "" else "（已关闭）", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                buildString {
+                                    append("显示在「提供商」页顶部切换条")
+                                    if (cat.panel.isNotBlank()) append(" · 嵌入面板 ${cat.panel}")
+                                    if (cat.entries.isNotEmpty()) append(" · ${cat.entries.size} 个条目")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (info.hooks.isNotEmpty()) {
                 PluginSectionCard("工作流钩子") {
                     info.hooks.forEach { h ->
@@ -779,6 +839,35 @@ fun PluginPanelScreen(
             modifier = Modifier.fillMaxSize().padding(padding),
         )
     }
+}
+
+/** 可嵌入任意页面的插件 HTML 面板（例如「提供商」页的插件自定义分类）。 */
+@Composable
+internal fun PluginPanelView(
+    vm: AppViewModel,
+    pluginId: String,
+    panelId: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val file = remember(pluginId, panelId, vm.state.value.plugins) { vm.pluginPanelFile(pluginId, panelId) }
+    if (file == null) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text(
+                "找不到插件面板文件，或插件已被停用/卸载",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    val webView = remember(file.absolutePath) {
+        createPluginWebView(context, vm, pluginId, panelId, file.absolutePath)
+    }
+    DisposableEffect(webView) {
+        onDispose { runCatching { webView.destroy() } }
+    }
+    AndroidView(factory = { webView }, modifier = modifier)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -986,9 +1075,10 @@ private fun PluginPermissionMatrixCard(vm: AppViewModel, info: PluginInfo) {
 
             Text("功能开关", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             val anyFeature = info.tools.isNotEmpty() || info.hooks.isNotEmpty() || info.manifest.panels.isNotEmpty() ||
-                info.providers.isNotEmpty() || info.protocols.isNotEmpty() || info.actions.isNotEmpty() || info.themes.isNotEmpty()
+                info.providers.isNotEmpty() || info.protocols.isNotEmpty() || info.actions.isNotEmpty() ||
+                info.themes.isNotEmpty() || info.categories.isNotEmpty()
             if (!anyFeature) {
-                Text("该插件没有注册可单独开关的工具/钩子/面板/提供商/协议/动作/主题。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("该插件没有注册可单独开关的工具/钩子/面板/提供商/协议/动作/主题/分类。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (info.tools.isNotEmpty()) {
                 FeatureChipGroup(vm, info, "tool", "工具", info.tools.map { it.id to it.title })
@@ -1011,6 +1101,9 @@ private fun PluginPermissionMatrixCard(vm: AppViewModel, info: PluginInfo) {
             }
             if (info.themes.isNotEmpty()) {
                 FeatureChipGroup(vm, info, "theme", "主题预设", info.themes.map { it.id to it.name })
+            }
+            if (info.categories.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "category", "提供商页分类", info.categories.map { it.id to it.title })
             }
         }
     }

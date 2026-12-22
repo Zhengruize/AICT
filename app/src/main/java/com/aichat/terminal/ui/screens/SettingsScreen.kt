@@ -268,7 +268,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Edit,
                     title = "全局系统提示词",
-                    subtitle = settings.globalSystemPrompt.trim().ifBlank { "未设置（会话级提示词可在会话菜单中单独设置）" }.replace('\n', ' ').take(70),
+                    subtitle = settings.globalSystemPrompt.trim().ifBlank { "未设置" }.replace('\n', ' ').take(48),
                     onClick = { showGlobalPrompt = true },
                     showChevron = false,
                 )
@@ -277,9 +277,9 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("要求 AI 生成会话标题", style = MaterialTheme.typography.titleSmall)
+                        Text("AI 生成会话标题", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "首次提问结束后由 AI 总结一个简短标题；重命名会话时也可手动点「AI 生成」",
+                            "首次提问结束后自动总结简短标题",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -296,36 +296,8 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Tune,
                     title = "最大工具调用轮次",
-                    subtitle = "当前：$maxRounds 轮（可调范围 1–100，默认 20）。单次提问内模型最多连续调用工具的轮数；" +
-                        "达到上限会停止调用并在消息中提示，可随时在此调大。",
+                    subtitle = "当前 $maxRounds 轮 · 可调范围 1–100",
                     onClick = { showMaxRounds = true },
-                )
-                Text(
-                    "像「搜资料 → 画图表 → 打草稿 → 插图 → 发布」这类任务需要多轮工具调用；如果模型经常撞到上限，把它调到 30–50 即可。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            SettingsCard("联网搜索") {
-                val curSearch = state.searchProviders.firstOrNull { it.id == settings.searchProviderId }
-                    ?: state.searchProviders.firstOrNull()
-                SettingRow(
-                    icon = Icons.Default.Public,
-                    title = "搜索服务",
-                    subtitle = buildString {
-                        append("DeepSeek 搜索 / Tavily")
-                        curSearch?.let { append(" · 当前：${it.name}") }
-                        val configured = listOfNotNull(curSearch).any { vm.searchKeyConfigured(it) }
-                        append(if (configured) " · Key 可用" else " · 尚未设置 Key")
-                        append("（在此切换当前搜索服务）")
-                    },
-                    onClick = { vm.openSearchProviders() },
-                )
-                Text(
-                    "每个会话的搜索模式（禁止 / 按需 / 强制）与启用的工具已移到对话输入栏，可按会话单独切换；这里只统一管理搜索服务与 API Key。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -333,7 +305,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Download,
                     title = "导出全部会话",
-                    subtitle = "导出为 JSON（含思考过程、Token 统计与内嵌附件）",
+                    subtitle = "JSON（含思考过程、统计与附件）",
                     onClick = {
                         scope.launch {
                             val data = runCatching { vm.exportJson(null) }.getOrNull()
@@ -350,14 +322,14 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Upload,
                     title = "导入会话",
-                    subtitle = "从导出的 JSON 文件导入（会话冲突时自动分配新 ID）",
+                    subtitle = "从导出的 JSON 导入",
                     onClick = { importLauncher.launch(arrayOf("*/*")) },
                     showChevron = false,
                 )
                 SettingRow(
                     icon = Icons.Default.Restore,
                     title = "清除全部会话",
-                    subtitle = "永久删除本机所有会话与消息（不可恢复）",
+                    subtitle = "永久删除，不可恢复",
                     danger = true,
                     onClick = { showClearAll = true },
                     showChevron = false,
@@ -371,22 +343,12 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 )
             }
 
-            SettingsCard("提供商与模型") {
-                SettingRow(
-                    icon = Icons.Default.Restore,
-                    title = "恢复预置提供商",
-                    subtitle = "将 DeepSeek 与 Agnes CN 恢复为默认模型列表（API Key 保留）",
-                    onClick = { vm.resetBuiltinProviders() },
-                    showChevron = false,
-                )
-            }
-
             SettingsCard("插件") {
                 SettingRow(
                     icon = Icons.Default.Extension,
                     title = "插件管理",
-                    subtitle = if (state.plugins.isEmpty()) "导入 .zip 插件，扩展工具、提供商预设、工作流钩子与界面"
-                    else "已安装 ${state.plugins.size} 个：${state.plugins.take(3).joinToString("、") { it.manifest.name }}${if (state.plugins.size > 3) " 等" else ""}",
+                    subtitle = if (state.plugins.isEmpty()) "导入 zip 插件，扩展工具、提供商、分类与界面"
+                    else "已安装 ${state.plugins.size} 个",
                     onClick = { vm.openPlugins() },
                 )
             }
@@ -394,8 +356,8 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
             SettingsCard("关于") {
                 SettingRow(
                     icon = Icons.Default.Info,
-                    title = "AI Chat Terminal",
-                    subtitle = "版本 4.2.0 · 协议、工具、插件、存储与隐私说明",
+                    title = "关于 AICT",
+                    subtitle = "版本 4.3.0 · 开源许可与说明",
                     onClick = { vm.openAbout() },
                 )
             }

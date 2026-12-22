@@ -20,8 +20,8 @@ android {
         applicationId = "com.aichat.terminal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "4.2.0"
+        versionCode = 18
+        versionName = "4.3.0"
     }
 
     // 发布签名所需的密钥与密码不进入仓库：把 keystore 放到 keystore/aichat-terminal.jks，

@@ -51,7 +51,6 @@ import com.aichat.terminal.ui.screens.PluginsScreen
 import com.aichat.terminal.ui.screens.ProviderEditScreen
 import com.aichat.terminal.ui.screens.ProvidersScreen
 import com.aichat.terminal.ui.screens.SearchProviderEditScreen
-import com.aichat.terminal.ui.screens.SearchProvidersScreen
 import com.aichat.terminal.ui.screens.SettingsScreen
 import com.aichat.terminal.ui.theme.AppTheme
 import com.aichat.terminal.ui.theme.resolveDark
@@ -116,7 +115,6 @@ fun AppRoot(vm: AppViewModel, state: AppUiState) {
         is Route.Tabs -> TabsScaffold(vm, state, route.tab, snackbarHostState)
         is Route.Chat -> ChatScreen(vm, state, snackbarHostState)
         is Route.ProviderEdit -> ProviderEditScreen(vm, state, route.providerId, snackbarHostState)
-        is Route.SearchProviders -> SearchProvidersScreen(vm, state, snackbarHostState)
         is Route.SearchProviderEdit -> SearchProviderEditScreen(vm, state, route.searchId, snackbarHostState)
         is Route.About -> AboutScreen(vm, state, snackbarHostState)
         is Route.Plugins -> PluginsScreen(vm, state, snackbarHostState)

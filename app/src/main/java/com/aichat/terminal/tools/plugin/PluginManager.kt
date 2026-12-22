@@ -310,6 +310,7 @@ class PluginManager(private val context: Context) {
             protocols = protocolPresets,
             actions = d.actions,
             themes = d.themes,
+            categories = d.categories,
             logs = logsSnapshot(id),
         )
     }
@@ -680,6 +681,7 @@ class PluginManager(private val context: Context) {
             "protocol" -> g.copy(disabledProtocols = toggle(g.disabledProtocols))
             "action" -> g.copy(disabledActions = toggle(g.disabledActions))
             "theme" -> g.copy(disabledThemes = toggle(g.disabledThemes))
+            "category" -> g.copy(disabledCategories = toggle(g.disabledCategories))
             else -> return Result.failure(IllegalArgumentException("未知功能类型：$kind"))
         }
         val updated = old.copy(grants = newGrants)
@@ -1423,6 +1425,25 @@ class PluginManager(private val context: Context) {
         val res = runtime.invokePanel(panelId, action, dataJson.ifBlank { "{}" })
         synchronized(lock) {
             res.onFailure { e -> appendLogLocked(pluginId, "面板处理器 $panelId/$action 失败：${e.message}") }
+            syncLogsPublished(pluginId)
+        }
+        return res
+    }
+
+    /** 调用插件在「提供商」页注册的自定义分类条目（onEntry(entryId, ctx)）；需要 ui 权限与分类功能开关开启。 */
+    fun invokeCategory(pluginId: String, categoryId: String, entryId: String, dataJson: String = "{}"): Result<String> {
+        val runtime = synchronized(lock) {
+            ensureLoadedLocked()
+            val info = infos[pluginId] ?: return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+            if (!info.enabled) return Result.failure(IllegalStateException("插件未启用"))
+            if (!info.permissionGranted("ui")) return Result.failure(IllegalStateException("未授予 ui 权限"))
+            if (!info.featureEnabled("category", categoryId)) return Result.failure(IllegalStateException("该分类已在权限矩阵中关闭"))
+            if (info.categories.none { it.id == categoryId }) return Result.failure(IllegalArgumentException("未知分类：$categoryId"))
+            runtimes[pluginId] ?: return Result.failure(IllegalStateException("插件运行时未加载"))
+        }
+        val res = runtime.invokeCategory(categoryId, entryId, dataJson.ifBlank { "{}" })
+        synchronized(lock) {
+            res.onFailure { e -> appendLogLocked(pluginId, "分类 $categoryId/$entryId 执行失败：${e.message}") }
             syncLogsPublished(pluginId)
         }
         return res

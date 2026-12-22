@@ -75,59 +75,44 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge)
+                    Text("AICT", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "版本 4.2.0 · 包名 com.aichat.terminal",
+                        "AI Chat Terminal · 版本 4.3.0 · Apache-2.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            AboutCard("协议与模型") {
-                AboutLine("OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 三种原生协议")
-                AboutLine("多提供商、多模型；任意请求参数可调（表单 + 原始 JSON）")
-                AboutLine("多模态输入：图片、PDF、音频、视频（由模型能力决定，可在模型设置中覆盖）")
-                AboutLine("输出：流式文本 + 思考过程 + Markdown / 表格 / LaTeX 公式")
+            AboutCard("对话与模型") {
+                AboutLine("OpenAI Chat Completions / Responses、Anthropic Messages 三种原生协议，多提供商、多模型、任意参数可调")
+                AboutLine("流式输出（含思考过程）、Markdown / 表格 / LaTeX 公式，支持图片、PDF、音频、视频输入")
             }
 
-            AboutCard("联网搜索") {
-                AboutLine("预置 DeepSeek 搜索与 Tavily，在「设置 → 联网搜索」中切换服务与配置 Key")
-                AboutLine("搜索模式（禁止 / 按需 / 强制）按会话设置，在对话输入栏切换")
+            AboutCard("工具") {
+                AboutLine("websearch、draw-svg / draw-chart / draw-flow、view-assets、run_js、ask_user，以及 draft → add_assets → reply 草稿工作流")
+                AboutLine("run_js 内置 aict SDK（含 aict.askUser）：可在脚本里向用户提问并直接按回答分支")
+                AboutLine("工具开关、搜索模式与调用方式（两者皆允许 / 仅 JS / 仅一般）按会话在输入栏切换")
             }
 
-            AboutCard("工具与工作流") {
-                AboutLine("绘图工具：draw-svg、draw-chart、draw-flow；视觉模型可用 view-assets 查看渲染效果")
-                AboutLine("计算工具：run_js —— 内置 JavaScript 引擎（Rhino），让模型执行代码做复杂数值计算、统计与验证；单次最长 10 秒，不能访问网络、文件或 Java 类")
-                AboutLine("run_js 内提供 aict SDK：aict.drawSvg / drawChart / drawFlow / draft / readDraft / editDraft / addAssets / reply / askUser，参数和返回值与直接调用对应工具一致，可直接把计算出的坐标/数据拼进 SVG 或图表，也可在脚本内提问并按用户回答走不同分支")
-                AboutLine("调用方式（会话级，输入栏下拉框）：两者皆允许（默认）/ 仅 JS 调用（只下发 run_js，工具只能经 aict SDK 调用）/ 仅一般调用（run_js 仅作计算器，关闭 aict SDK）")
-                AboutLine("草稿工作流：draft、read_draft、edit_draft、add_assets、reply")
-                AboutLine("原生问用户：ask_user —— 模型直接调用，或在 run_js 内用 aict.askUser 调用，弹出应用内 Material 3 对话框并阻塞等待用户回答，支持预设选项 + 自定义文本，返回 answered / answer / choice / cancelled / timedOut（超时默认 120 秒；在 run_js 内等待回答不计入 10 秒执行超时）")
-                AboutLine("工具调用上限：每次提问最多 20 轮（可在「设置 → 工具调用」中调整为 1–100 轮）")
-                AboutLine("素材编号：前缀_轮数_本轮第几个（如 svg_001_01），同一会话内唯一")
-                AboutLine("启用的工具按会话设置，在对话输入栏的「工具」下拉框中复选")
+            AboutCard("提供商与搜索") {
+                AboutLine("「提供商」页顶部切换 模型 / 搜索，搜索服务可自行添加与删除，不再分散在设置里")
+                AboutLine("插件可通过 AICT.registerCategory 在此页注册任意自定义分类（条目列表或嵌入 HTML 面板）")
             }
 
-            AboutCard("插件系统") {
-                AboutLine("设置 → 插件管理：导入 .zip 插件包（plugin.json + JS 或 classes.dex + 可选 HTML 面板），安装前展示声明权限并要求确认")
-                AboutLine("JS 插件运行在 Rhino 沙箱：可注册工具、提供商预设、beforeRequest / afterTool 工作流钩子、声明式配置表单与 HTML 面板；网络请求仅限 networkDomains 白名单")
-                AboutLine("DEX 插件（实验/高风险）：DexClassLoader 加载 classes.dex，实现 AictDexPlugin 接口，在应用进程内运行原生代码、无沙箱隔离")
-                AboutLine("V4.1：插件交互对话框与阻塞式提问——ui.dialog 支持 info / confirm / input / select / multiSelect，ui.ask 支持预设选项与自定义文本并阻塞等待用户回答；新增 plugins 权限与 plugins.list / plugins.install 宿主 API；JS 全局对象统一为 AICT（兼容别名 Aict）")
-                AboutLine("插件开发文档：设置 → 插件管理 → 开发文档；仓库 docs/PLUGINS.md 与 plugin-sdk 模块；内置文字工具箱 / 提供商 / DEX 示例插件可一键安装")
-                AboutLine("V4 全权限与全组件接口：权限矩阵逐项开关（网络 / 文件系统 / Java 互操作 / 工具 / 提供商与协议 / 钩子 / 会话 / 设置 / 搜索 / 界面 / 存储 / 核心覆盖 / DEX）与每个工具/钩子/面板/提供商/协议/动作/主题独立开关")
-                AboutLine("JS 可声明 * 或 java 权限启用 Rhino Java/Android 完整互操作；AICT.host / DEX host.call 提供设置、提供商、搜索、会话、工具、文件读写等宿主 API；支持自定义协议适配器、beforeTool 拦截/替换内置工具、generateTitle 标题接管、聊天栏动作与主题预设")
+            AboutCard("插件") {
+                AboutLine("zip 插件包：plugin.json + JS（Rhino 沙箱）或 DEX（classes.dex）+ 可选 HTML 面板；权限矩阵逐项开关")
+                AboutLine("可扩展工具、提供商预设、自定义协议、工作流钩子、对话框、动作、主题、宿主 API 与提供商页分类")
+                AboutLine("开发文档：设置 → 插件管理 → 开发文档（仓库 docs/PLUGINS.md）")
             }
 
             AboutCard("存储与隐私") {
-                AboutLine("会话与配置保存在应用私有目录")
-                AboutLine("API Key 使用 Android Keystore（AES-256-GCM）加密存储，allowBackup=false")
-                AboutLine("无任何遥测或云端同步，请求直接从本机发往你配置的 API 地址")
+                AboutLine("会话与配置仅保存在本机，无遥测、无云端同步；API Key 使用 Android Keystore（AES-256-GCM）加密存储")
                 AboutLine("允许明文 HTTP 以便连接 Ollama / 内网服务，公网请使用 HTTPS")
             }
 
-            AboutCard("开源许可") {
-                AboutLine("本项目基于 Apache License 2.0 开源")
-                AboutLine("https://github.com/Zhengruize/AICT")
+            AboutCard("开源") {
+                AboutLine("Apache License 2.0 · https://github.com/Zhengruize/AICT")
             }
         }
     }
@@ -142,7 +127,7 @@ private fun AboutCard(title: String, content: @Composable () -> Unit) {
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             content()

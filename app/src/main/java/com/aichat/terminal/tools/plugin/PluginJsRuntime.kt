@@ -242,6 +242,7 @@ var AICT = (function () {
   var protocols = {};
   var actions = {};
   var themes = {};
+  var categories = {};
 
   function post(method, obj) {
     return String(__aict_host(method, JSON.stringify(obj === undefined ? {} : obj)));
@@ -327,6 +328,40 @@ var AICT = (function () {
       });
     }
     themes[String(def.id)] = def;
+  }
+
+  function registerCategory(def) {
+    if (!def || !def.id) { throw new Error("AICT.registerCategory 需要 id"); }
+    var id = String(def.id);
+    var entries = [];
+    if (def.entries && def.entries.length) {
+      for (var i = 0; i < def.entries.length && i < 50; i++) {
+        var e = def.entries[i];
+        if (typeof e === "string") {
+          entries.push({ id: e, title: e, subtitle: "", description: "", badge: "" });
+        } else if (e && typeof e === "object") {
+          var eid = String(e.id || e.title || ("entry" + (i + 1)));
+          entries.push({
+            id: eid,
+            title: String(e.title || eid),
+            subtitle: String(e.subtitle || ""),
+            description: String(e.description || ""),
+            badge: String(e.badge || "")
+          });
+        }
+      }
+    }
+    if (__AICT_MODE === "describe") {
+      post("registerCategory", {
+        id: id,
+        title: String(def.title || id),
+        subtitle: String(def.subtitle || ""),
+        description: String(def.description || ""),
+        panel: String(def.panel || def.panelId || ""),
+        entries: entries
+      });
+    }
+    categories[id] = def;
   }
 
   function makeCtx() {
@@ -417,6 +452,7 @@ var AICT = (function () {
     registerProtocol: registerProtocol,
     registerAction: registerAction,
     registerTheme: registerTheme,
+    registerCategory: registerCategory,
     host: host,
     app: { info: function () { return host("app.info", {}); } },
     settings: { get: function () { return host("settings.get", {}); }, update: function (p) { return host("settings.update", p || {}); } },
@@ -484,6 +520,19 @@ var AICT = (function () {
         if (Object.prototype.hasOwnProperty.call(ctx, k)) { full[k] = ctx[k]; }
       }
       return stringify(a.run(full));
+    },
+    __runCategory: function (categoryId, entryId, data) {
+      var c = categories[String(categoryId)];
+      if (!c) { throw new Error("插件没有注册分类：" + categoryId); }
+      var fn = c.onEntry || c.onAction || c.handler;
+      if (typeof fn !== "function") { return ""; }
+      var full = makeCtx();
+      for (var k in data) {
+        if (Object.prototype.hasOwnProperty.call(data, k)) { full[k] = data[k]; }
+      }
+      var out = fn(String(entryId), full);
+      if (out === undefined || out === null) { return ""; }
+      return stringify(out);
     }
   };
 })();
@@ -507,6 +556,8 @@ var Aict = AICT;
       res = AICT.__runProtocol(p.protocolId, p.action, p.data || {});
     } else if (__AICT_MODE === "action") {
       res = AICT.__runAction(p.id, p.ctx || {});
+    } else if (__AICT_MODE === "category") {
+      res = AICT.__runCategory(p.categoryId, p.entryId, p.data || {});
     } else {
       throw new Error("未知调用模式：" + __AICT_MODE);
     }

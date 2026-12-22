@@ -67,4 +67,12 @@ public interface DexPluginHost {
     /** 注册主题预设（metaJson：{"id","name","primary":"#RRGGBB","secondary":"","background":""}）。 */
     default void registerTheme(String metaJson) {
     }
+
+    /**
+     * 注册「提供商」页的自定义分类（metaJson：{"id","title","subtitle","description","panel",
+     * "entries":[{"id","title","subtitle","description","badge"}]}）。
+     * 点击条目时宿主调用 onInvoke("category", "分类id/条目id", payloadJson)。
+     */
+    default void registerCategory(String metaJson) {
+    }
 }
