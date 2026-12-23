@@ -513,7 +513,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 4.3.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.3.1。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 

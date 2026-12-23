@@ -96,16 +96,13 @@ class AppSmokeTest {
 
     @Test
     fun fullSmokeFlow() {
-        // 1. 启动后进入对话列表（全新安装为空态；若已有空会话则显示会话卡片）
-        rule.waitUntil(timeoutMillis = 10_000) { exists("AI Chat Terminal") && (exists("开始新对话") || exists("新对话")) }
+        // 1. 启动后进入对话列表（全新安装为空态；空对话不保留，不会出现 0 条消息的会话卡片）
+        rule.waitUntil(timeoutMillis = 10_000) { exists("AI Chat Terminal") && exists("开始新对话") }
         rule.waitForIdle()
+        assertTrue("空对话不应留在会话列表", !exists("0 条消息"))
 
-        // 2. 新建或打开已有的空会话 → 欢迎页
-        if (exists("开始新对话")) {
-            clickFirst("开始新对话")
-        } else {
-            clickFirst("新对话")
-        }
+        // 2. 新建对话 → 欢迎页
+        clickFirst("开始新对话")
         waitText("去配置")
         waitText("Agnes CN · Agnes 3.0 Flash")
 
@@ -131,10 +128,11 @@ class AppSmokeTest {
             rule.onAllNodesWithText("终端 CRT").fetchSemanticsNodes().isEmpty(),
         )
 
-        // 6. 回对话 → 打开会话 → 欢迎页
+        // 6. 回对话 → 空对话未发消息已丢弃，列表仍为空态 → 新建对话进入欢迎页
         clickExact("对话")
-        rule.waitUntil(timeoutMillis = 8_000) { exists("新对话") }
-        clickFirst("新对话")
+        rule.waitUntil(timeoutMillis = 8_000) { exists("开始新对话") }
+        assertTrue("未发消息的空对话不应留在会话列表", !exists("0 条消息"))
+        clickFirst("开始新对话")
         waitText("去配置")
 
         // 7. 模型选择：切到 DeepSeek V4.1 Flash
@@ -234,10 +232,11 @@ class AppSmokeTest {
             clickExact("保存")
             waitText("3 个模型")
 
-            // 回到对话 → 打开会话 → 欢迎页（已有 Key，不再显示「去配置」）
+            // 回到对话 → 列表仍为空态 → 新建对话 → 欢迎页（已有 Key，不再显示「去配置」）
             clickExact("对话")
-            rule.waitUntil(timeoutMillis = 8_000) { exists("新对话") }
-            clickFirst("新对话")
+            rule.waitUntil(timeoutMillis = 8_000) { exists("开始新对话") }
+            assertTrue("未发消息的空对话不应留在会话列表", !exists("0 条消息"))
+            clickFirst("开始新对话")
             // 等会话页真正打开（输入框占位符只在 ChatScreen 出现，避免与列表页的模型 chip 文案混淆）
             waitText("输入消息…")
             waitText("DeepSeek · DeepSeek V4.1 Flash")

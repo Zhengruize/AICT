@@ -1046,7 +1046,7 @@ private fun WelcomeContent(
             Text("AI Chat Terminal", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "输入消息开始对话。\n支持图片 · PDF · 音频 · 视频（依据当前模型能力），\n模型与全部参数可在右上角调整。\n长按你的消息可编辑并创建分支，长按回复可拖选复制文字。",
+                text = "输入消息开始对话",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

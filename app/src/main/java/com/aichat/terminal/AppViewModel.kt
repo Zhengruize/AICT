@@ -627,7 +627,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.3.0")
+                        put("versionName", "4.3.1")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -1379,12 +1379,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------- 会话 ----------------
 
     fun newSession() {
+        // 空对话只在内存中存在：发送首条消息后才落盘并出现在会话列表，避免留下 0 条消息的空会话
         val session = ChatSession()
         _state.update { it.copy(route = Route.Chat(session.id), session = session) }
-        persistSession(session)
-        refreshSessions()
-        val ctx = buildJsonObject { put("sessionId", session.id); put("title", session.title) }.toString()
-        viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionCreate", ctx) }
     }
 
     fun openSession(id: String) {
@@ -1761,12 +1758,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val updated = session.copy(title = title, messages = session.messages + userMsg, updatedAt = now)
         _state.update { it.copy(session = updated) }
+        val firstMessage = session.messages.isEmpty()
         val userHookCtx = buildJsonObject {
             put("sessionId", updated.id)
             put("messageId", userMsg.id)
             put("text", textTrim)
         }.toString()
         viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onUserMessage", userHookCtx) }
+        if (firstMessage) {
+            val ctx = buildJsonObject { put("sessionId", updated.id); put("title", updated.title) }.toString()
+            viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionCreate", ctx) }
+        }
         startGeneration(updated, provider, model, key, useSearch)
         if (isDefaultTitle && st.settings.aiGenerateTitle) {
             val seedTitle = title

@@ -74,7 +74,8 @@ class Repository(context: Context) {
             ?.sortedByDescending { it.updatedAt }
             ?: emptyList()
 
-    fun sessionMetas(): List<SessionMeta> = listSessions().map { it.toMeta() }
+    // 0 条消息的空会话不进入会话列表（兼容清理历史遗留的空对话）
+    fun sessionMetas(): List<SessionMeta> = listSessions().filter { it.messages.isNotEmpty() }.map { it.toMeta() }
 
     private fun ChatSession.toMeta(): SessionMeta {
         val last = messages.lastOrNull()

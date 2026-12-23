@@ -113,5 +113,11 @@ class RepositoryTest {
         assertEquals(3, meta.tokens)
         repo.deleteSession(s.id)
         assertTrue(repo.sessionMetas().none { it.id == s.id })
+
+        // 0 条消息的空会话不应出现在会话列表（历史遗留的空对话一并过滤）
+        val empty = ChatSession(title = "新对话")
+        repo.saveSession(empty)
+        assertTrue(repo.sessionMetas().none { it.id == empty.id })
+        repo.deleteSession(empty.id)
     }
 }
