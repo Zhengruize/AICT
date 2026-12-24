@@ -511,7 +511,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         launchInstallPlugin(pending.zipBytes)
     }
 
-    /** 直接安装 zip 字节（示例插件 / 测试 / 确认后调用）。 */
+    /** 直接安装 zip 字节（测试 / 确认后调用）。 */
     fun installPluginBytes(bytes: ByteArray) {
         launchInstallPlugin(bytes)
     }
@@ -526,27 +526,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     toast("已安装插件：${info.manifest.name} v${info.manifest.version}$warn")
                 },
                 onFailure = { e -> toast("安装失败：${e.message ?: "未知错误"}") },
-            )
-        }
-    }
-
-    /** 安装随 APK 打包的示例插件（assets/sample-plugins/ 下的 zip 文件名）。 */
-    fun installSamplePlugin(assetName: String) {
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    val assets = getApplication<Application>().assets
-                    val bytes = assets.open("sample-plugins/$assetName").use { it.readBytes() }
-                    pluginManager.installFromBytes(bytes).getOrThrow()
-                }
-            }
-            res.fold(
-                onSuccess = { info ->
-                    syncPluginState(pluginManager.plugins.value)
-                    val warn = info.error?.let { "（初始化失败：$it）" }.orEmpty()
-                    toast("已安装示例插件：${info.manifest.name} v${info.manifest.version}$warn")
-                },
-                onFailure = { e -> toast("安装示例插件失败：${e.message ?: "未知错误"}") },
             )
         }
     }
@@ -627,7 +606,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.3.1")
+                        put("versionName", "4.3.2")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -1409,6 +1388,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 批量删除选中的会话（列表多选模式）。 */
+    fun deleteSessions(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                ids.forEach { id -> runCatching { repo.deleteSession(id) } }
+            }
+            _state.update { st ->
+                if (st.session?.id in ids) st.copy(session = null, route = Route.Tabs(Tab.CHATS)) else st
+            }
+            refreshSessions()
+            ids.forEach { id ->
+                val ctx = buildJsonObject { put("sessionId", id) }.toString()
+                viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionDelete", ctx) }
+            }
+            toast("已删除 ${ids.size} 个会话")
+        }
+    }
+
     fun renameSession(id: String, title: String) {
         val t = title.trim().ifBlank { "新对话" }
         viewModelScope.launch {
@@ -1619,17 +1617,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(providers = it.providers + p) }
         persistConfig()
         return id
-    }
-
-    fun resetBuiltinProviders() {
-        val st = _state.value
-        val defaults = Presets.defaultProviders()
-        val providers = st.providers.map { p ->
-            if (p.builtin) defaults.firstOrNull { it.id == p.id }?.copy(headers = p.headers) ?: p else p
-        } + defaults.filter { d -> st.providers.none { it.id == d.id } }
-        _state.update { it.copy(providers = providers) }
-        persistConfig()
-        toast("已恢复预置提供商（API Key 保留）")
     }
 
     fun updateModel(providerId: String, model: ModelConfig) {
@@ -3010,6 +2997,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val live = _state.value.session?.takeIf { it.id == sessionId }
             listOfNotNull(live ?: runCatching { repo.loadSession(sessionId) }.getOrNull())
         }
+        repo.exportSessions(sessions)
+    }
+
+    /** 导出选中的多个会话为一个 JSON 包。 */
+    suspend fun exportSelectedJson(ids: Set<String>): String = withContext(Dispatchers.IO) {
+        val sessions = ids.mapNotNull { id -> runCatching { repo.loadSession(id) }.getOrNull() }
         repo.exportSessions(sessions)
     }
 

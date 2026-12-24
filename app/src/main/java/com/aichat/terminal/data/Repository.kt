@@ -77,11 +77,51 @@ class Repository(context: Context) {
     // 0 条消息的空会话不进入会话列表（兼容清理历史遗留的空对话）
     fun sessionMetas(): List<SessionMeta> = listSessions().filter { it.messages.isNotEmpty() }.map { it.toMeta() }
 
+
+    /** 会话列表预览：把 Markdown / 数学定界符等格式控制符剥掉，只保留可读纯文本。 */
+    internal fun plainTextPreview(md: String): String {
+        var s = md
+        // 代码围栏、图片、链接、HTML
+        s = s.replace(Regex("```[^\\n]*\\n?"), " ")
+        s = s.replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)")) { it.groupValues[1].ifBlank { "图片" } }
+        s = s.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "\$1")
+        s = s.replace(Regex("<[^>]+>"), " ")
+        // 行级标记：标题、引用、列表、任务框、表格分隔行
+        val lines = s.lines().mapNotNull { raw ->
+            val l = raw.trim()
+            if (l.contains('-') && l.all { it in "|-: " } && l.any { it == '-' }) return@mapNotNull null
+            var t = l
+            t = t.replace(Regex("^#{1,6}\\s+"), "")
+            t = t.replace(Regex("^>+\\s*"), "")
+            t = t.replace(Regex("^([-*+]|\\d+[.)])\\s+"), "")
+            t = t.replace(Regex("^\\[[ xX]\\]\\s*"), "")
+            t
+        }
+        s = lines.joinToString(" ")
+        s = s.replace('|', ' ')
+        // 成对强调、行内代码、删除线
+        repeat(2) {
+            s = s.replace(Regex("\\*\\*\\*(.+?)\\*\\*\\*"), "\$1")
+            s = s.replace(Regex("\\*\\*(.+?)\\*\\*"), "\$1")
+            s = s.replace(Regex("__(.+?)__"), "\$1")
+            s = s.replace(Regex("~~(.+?)~~"), "\$1")
+            s = s.replace(Regex("`([^`]*)`"), "\$1")
+            s = s.replace(Regex("(?<![\\w*])\\*(?=\\S)(.+?)(?<=\\S)\\*(?![\\w*])"), "\$1")
+        }
+        // 残缺/孤立的格式符与数学定界符
+        s = s.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
+        s = s.replace(Regex("\\$\\$(.+?)\\$\\$"), "\$1")
+        s = s.replace(Regex("\\$([^$\\n]+)\\$"), "\$1")
+        s = s.replace("$$", "")
+        s = s.replace(Regex("\\\\([\\\\`*_{}\\[\\]()#+\\-.!])"), "\$1")
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
     private fun ChatSession.toMeta(): SessionMeta {
         val last = messages.lastOrNull()
         val preview = when {
             last == null -> "空会话"
-            last.content.isNotBlank() -> last.content.replace('\n', ' ').take(90)
+            last.content.isNotBlank() -> plainTextPreview(last.content).ifBlank { "空会话" }.take(90)
             last.attachments.isNotEmpty() -> "[${last.attachments.joinToString("、") { attachmentLabel(it) }}]"
             last.error != null -> last.error
             else -> "空会话"

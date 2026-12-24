@@ -46,18 +46,16 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -95,7 +93,6 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.inspectPluginUri(uri)
     }
-    var showSamples by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -151,11 +148,6 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
                     Spacer(Modifier.width(6.dp))
                     Text("权限与功能")
                 }
-                OutlinedButton(
-                    onClick = { showSamples = true },
-                    modifier = Modifier.height(38.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) { Text("示例插件") }
             }
 
             Text(
@@ -180,59 +172,6 @@ fun PluginsScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: Snackb
             } else {
                 state.plugins.forEach { info -> PluginSummaryCard(info, vm) }
             }
-        }
-    }
-
-    if (showSamples) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = { showSamples = false }, sheetState = sheetState) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("示例插件", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "安装后可在插件详情中查看效果；DEX 示例为高风险实验功能。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SamplePluginRow("文字工具箱", "插件工具、钩子、配置表单与 HTML 面板") {
-                    showSamples = false
-                    vm.installSamplePlugin("aict.sample.toolbox.zip")
-                }
-                SamplePluginRow("自定义提供商示例", "注册一个 OpenAI 兼容的提供商预设") {
-                    showSamples = false
-                    vm.installSamplePlugin("aict.sample.provider.zip")
-                }
-                SamplePluginRow("DEX 示例（高风险）", "原生 classes.dex 注册工具与钩子") {
-                    showSamples = false
-                    vm.installSamplePlugin("aict.sample.dex.zip")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SamplePluginRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text("安装", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

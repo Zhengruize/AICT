@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js / ask_user** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.3.1** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.3.2** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -123,16 +123,16 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V4.3.2 细节修复**：会话列表预览剥离 Markdown / 公式格式控制符；会话卡片长按进入多选（全选 / 批量导出 / 批量删除，返回键退出）；移除提供商页「恢复预置提供商」按钮与插件页「示例插件」入口（内置示例 zip 不再随 APK 分发）
 - **V4.3 界面精简与统一管理页**：
   - 「提供商」页顶部改为 `模型 / 搜索` 左右切换条：搜索服务从设置里移出，可自行添加（DeepSeek 兼容 / Tavily 兼容接口）与删除，卡片只保留名称、状态与关键操作
   - 插件新增 `AICT.registerCategory`：可在「提供商」页顶部注册任意自定义分类（条目列表 + 点击回调，或直接嵌入插件 HTML 面板），纳入权限矩阵的「提供商页分类」功能开关
-  - 设置 / 关于 / 首页 / 插件页 / 搜索编辑页全面减负：去掉重复入口与成段说明，关于页改为精简分组，首页去掉副标题与重复参数按钮，插件页顶部收成一行紧凑按钮（示例插件移入弹层）
+  - 设置 / 关于 / 首页 / 插件页 / 搜索编辑页全面减负：去掉重复入口与成段说明，关于页改为精简分组，首页去掉副标题与重复参数按钮，插件页顶部收成一行紧凑按钮
 - **V4.2 原生问用户工具 `ask_user`**：内置工具（会话工具下拉可单独开关「询问用户」，默认开；非「仅 JS 调用」模式随其它工具直接下发给模型），模型调用即弹出应用内 Material 3 提问对话框并**阻塞等待**：支持预设选项（字符串数组）与自定义文本（`allowCustom`，默认开），返回 JSON `{answered, answer, choice, selected, custom, cancelled, timedOut}`；超时默认 120 秒（`timeoutSeconds` 5–300），取消/超时附 `note` 提醒模型不要编造答案；工具循环在主线程时自动切到 IO 线程等待，不阻塞界面渲染；与插件 `ui.ask` 共用同一对话框与并发互斥。**也可在 `run_js` 内用 `aict.askUser({question, options})` 调用**：脚本阻塞等待用户回答后继续执行，可直接写「选 A 就做 A、选 B 就做 B」的分支逻辑，省 Token；等待期间暂停 JS 超时计时
 - **V4.1 插件对话框与阻塞式提问**：`ui.dialog`（info / confirm / input / select / multiSelect / ask）与 `ui.ask`（预设选项 + 自定义文本）——应用原生 Material 3 对话框挂载在根节点，任意页面可弹出；插件调用阻塞等待用户回答（最长 5 分钟可配，等待期间不计 JS 超时），返回结构化回答对象 `{confirmed, answered, cancelled, timedOut, text, value, choice, selected, labels, customText, input}`；JS 侧为 `ctx.ui.dialog(spec)` / `ctx.ui.ask(question, options, opts)`，宿主 API 为 `ui.dialog` / `ui.ask`（需 `ui` 权限）
 - **V4 插件安装 API 与命名统一**：
   - 新增 `plugins` 权限与宿主 API `plugins.list` / `plugins.install`：`install` 只接受插件私有目录（`~/`，即 `filesDir/plugin-files/`）内的 zip，校验清单后弹出全局安装确认对话框（任何页面都会弹出），用户点「同意并安装」才真正安装；权限矩阵可随时关闭
   - JS 全局对象统一为 `AICT`（`AICT.registerTool` 等），旧 `Aict` 作为兼容别名继续可用；面向用户的名称与文档统一写作 AICT
-- **内置示例插件**（插件页一键安装，源码见 `docs/sample-plugins/src/`）：文字工具箱（2 个工具 + 2 个钩子 + 配置 + HTML 面板）、提供商预设示例、DEX 示例（`shout` 工具 + `beforeRequest` 钩子，构建产物 `classes.dex`）
 
 ### 界面
 - **Material You**：动态取色（Android 12+）、亮 / 暗 / 跟随系统；行高针对中文阅读放宽
@@ -183,8 +183,8 @@ AIChatTerminal/
 │   ├── util/Media.kt            图片压缩、文件导入、WAV 录音、缩略图
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
-├── docs/PLUGINS.md              插件开发文档；docs/sample-plugins/ 示例源码与 zip
-├── app/src/test/                82 个测试
+├── docs/PLUGINS.md              插件开发文档
+├── app/src/test/                83 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -204,7 +204,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（82 个）
+### 测试（83 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -213,7 +213,7 @@ AIChatTerminal/
 | `ToolingTest` | 5 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化（含 `run_js` 与草稿工作流工具）；**三种调用方式下的工具下发、SDK 工具集合与提示词**；素材编号格式；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
 | `JsRunnerTest` | 12 | Rhino 执行器：算术 / 数组 / 对象 / BigInt、最后一个表达式返回、语法与运行时错误行号、死循环超时、Java 类访问被沙箱拦截、输出截断、空代码/超长代码；aict SDK 桥参数与返回值一致性、错误抛出/捕获、非白名单工具拒绝 |
 | `SearchClientTest` | 6 | 搜索端点归一化；DeepSeek / Tavily 请求体与结果解析；本地 HTTP 往返；错误信息；上下文块生成 |
-| `RepositoryTest`（Robolectric） | 2 | 导出 / 导入往返（附件、usage、思考过程、工具记录）、ID 冲突、非法输入；会话元数据 |
+| `RepositoryTest`（Robolectric） | 2 | 导出 / 导入往返（附件、usage、思考过程、工具记录）、ID 冲突、非法输入；会话元数据（空会话过滤、Markdown 预览纯文本化） |
 | `MarkdownRenderTest`（Robolectric + Compose UI） | 2 | Markdown 表格 / 引用 / 行内公式 / 块级公式渲染（不显示原始管道符与定界符）；生成的图表 / 流程图 / 自定义 SVG 经 AndroidSVG 渲染为位图与 PNG base64 |
 | `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话（`draft → reply`）→ 思考过程折叠 → 长按编辑并创建分支 |
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 提供商 → 搜索中配置搜索端点 → 切回模型填 DeepSeek → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |
@@ -223,8 +223,9 @@ AIChatTerminal/
 | `JsOnlyModeSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：聊天页「调用：两者」下拉切换为「仅 JS 调用」→ 请求中 `tools` 只有 `run_js` → 一次 `run_js` 内通过 `aict.drawSvg → aict.draft → aict.addAssets → aict.reply` 完成工作流并发布，不再请求模型；校验提示词与最终素材图 |
 | `PluginManagerTest`（Robolectric） | 7 | 插件 zip 安装/升级保留配置、工具执行（对象返回/config 类型/storage）、beforeRequest 与 afterTool 钩子、提供商预设（含 params 对象归一化）、面板文件与处理器、网络白名单拒绝、JS 报错、启停/卸载清理、zip-slip 与非法清单拒绝、嵌套顶层目录剥离 |
 | `PluginToolingTest` | 3 | 插件工具在「两者 / 仅 JS / 仅一般」三种调用方式下的直接下发与 SDK 集合、`aict.call` 提示词 |
-| `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 一键安装内置示例文字工具箱 zip → 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
-| `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装示例插件 → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
+| `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 安装测试用文字工具箱 zip（`app/src/test/resources/sample-plugins`）→ 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
+| `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装测试用文字工具箱 zip → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
+| `SessionMultiSelectTest`（Robolectric + Compose UI） | 1 | 会话列表预览剥离 Markdown 格式符；长按卡片进入多选 → 全选 → 批量删除并确认 → 列表空态且磁盘无残留 |
 | `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（14 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
 | `PluginHostInstallTest`（Robolectric） | 1 | `plugins` 权限默认规则（未声明不授予、声明后授予、权限矩阵关闭立即拒绝）、`plugins.install` 仅允许插件私有目录内的 zip、文件不存在/越权路径报错且不触达宿主、合法 zip 经宿主信封返回 |
 | `ProviderHubTest`（Robolectric + Compose UI） | 1 | 提供商页：模型/搜索顶部切换 → 搜索页新增自定义 Tavily 搜索服务并保存 → 删除 → 安装注册 `registerCategory` 的插件后出现新分类、点击条目回调并提示 → 关闭分类功能开关后分类从顶部消失 |

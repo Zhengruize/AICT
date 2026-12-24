@@ -444,7 +444,7 @@ zip -j my-plugin.zip plugin.json out/dex/classes.dex
 
 ## 6. 完整 JS 示例（文字工具箱）
 
-仓库 `docs/sample-plugins/src/aict.sample.toolbox/` 内含本示例源码，打包好的 zip 同时预置在应用 `assets/sample-plugins/` 中，可直接在插件页一键安装。
+下面是一个完整的文字工具箱示例（仅作文档示例，应用内不再预置示例插件）；将 `plugin.json`、`main.js` 与 `ui/` 目录打包为 zip 后，在插件页点「导入插件 (.zip)」安装。
 
 ```js
 AICT.registerTool({
@@ -494,11 +494,10 @@ AICT.registerPanelHandler("stats", function (action, data, ctx) {
 });
 ```
 
-打包：
+打包（在包含 `plugin.json` 与 `main.js` 的插件目录中执行）：
 
 ```bash
-cd docs/sample-plugins/src/aict.sample.toolbox
-zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
+zip -r aict.sample.toolbox.zip plugin.json main.js ui
 ```
 
 ---
@@ -513,7 +512,7 @@ zip -r ../../aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 4.3.1。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 4.3.2。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 

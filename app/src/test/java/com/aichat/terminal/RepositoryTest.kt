@@ -119,5 +119,20 @@ class RepositoryTest {
         repo.saveSession(empty)
         assertTrue(repo.sessionMetas().none { it.id == empty.id })
         repo.deleteSession(empty.id)
+
+        // 会话列表预览：剥离 Markdown / 公式 / 图片链接等格式控制符
+        val md = ChatSession(
+            title = "Markdown 预览",
+            messages = listOf(
+                ChatMessage(
+                    role = Role.ASSISTANT,
+                    content = "## 极小值点\n![极小值点标注](asset://svg_022_01) **加粗** 与 [链接](https://a.b)\n`code` \$x^2\$\n- 列表",
+                ),
+            ),
+        )
+        repo.saveSession(md)
+        val preview = repo.sessionMetas().first { it.id == md.id }.preview
+        assertEquals("极小值点 极小值点标注 加粗 与 链接 code x^2 列表", preview)
+        repo.deleteSession(md.id)
     }
 }

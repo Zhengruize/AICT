@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.ViewModelProvider
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,7 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 插件端到端：安装示例文字工具箱 → 模型调用插件工具 plugin_..._word_count →
+ * 插件端到端：安装测试用文字工具箱 → 模型调用插件工具 plugin_..._word_count →
  * 校验 beforeRequest 钩子追加的系统提示词、插件工具结果以及 afterTool 钩子改写结果。
  */
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +66,11 @@ class PluginChatSmokeTest {
         rule.onNode(hasText(text) and hasClickAction()).performClick()
         rule.waitForIdle()
     }
+
+    private fun sampleZip(): ByteArray =
+        requireNotNull(javaClass.classLoader?.getResourceAsStream("sample-plugins/aict.sample.toolbox.zip")) {
+            "缺少测试插件夹具 sample-plugins/aict.sample.toolbox.zip"
+        }.use { it.readBytes() }
 
     private fun toolCallChunk(callId: String, name: String, args: String): String =
         """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"$callId","type":"function","function":{"name":"$name","arguments":${JsonPrimitive(args)}}}]}}]}"""
@@ -138,9 +144,8 @@ class PluginChatSmokeTest {
             rule.onNode(hasText("插件管理", substring = true) and hasClickAction()).performScrollTo().performClick()
             rule.waitForIdle()
             waitText("导入插件 (.zip)")
-            clickExact("示例插件")
-            waitText("文字工具箱")
-            clickFirst("文字工具箱")
+            val vm = ViewModelProvider(rule.activity)[AppViewModel::class.java]
+            rule.runOnIdle { vm.installPluginBytes(sampleZip()) }
             waitText("文字工具箱  v1.0.0", timeout = 15_000)
             waitText("2 个工具")
 

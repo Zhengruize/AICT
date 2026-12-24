@@ -1,6 +1,7 @@
 package com.aichat.terminal.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,8 +38,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.aichat.terminal.AppUiState
@@ -80,6 +86,16 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     var promptTarget by remember { mutableStateOf<SessionMeta?>(null) }
     var promptSessionValue by remember { mutableStateOf("") }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchDeleteIds by remember { mutableStateOf<Set<String>?>(null) }
+    val selecting = selectedIds.isNotEmpty()
+    val allSelected = state.sessions.isNotEmpty() && state.sessions.all { it.id in selectedIds }
+
+    LaunchedEffect(state.sessions) {
+        val ids = state.sessions.mapTo(HashSet()) { it.id }
+        if (selectedIds.any { it !in ids }) selectedIds = selectedIds.filter { it in ids }.toSet()
+    }
+    BackHandler(enabled = selecting) { selectedIds = emptySet() }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val data = pendingExport
@@ -109,28 +125,70 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
         }
     }
 
+    fun exportSelected(list: List<SessionMeta>) {
+        if (list.isEmpty()) return
+        scope.launch {
+            val data = runCatching { vm.exportSelectedJson(list.map { it.id }.toSet()) }.getOrNull()
+            if (data == null) {
+                vm.toast("导出失败")
+                return@launch
+            }
+            pendingExport = data
+            exportLauncher.launch("aict-sessions-${list.size}.json")
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge) },
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AssistChip(
-                onClick = { showModelPicker = true },
-                label = {
-                    Text(
-                        text = "${provider?.name ?: "未选择提供商"} · ${model?.displayName ?: "无模型"}",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                leadingIcon = { Icon(Icons.Default.Terminal, null, modifier = Modifier.size(16.dp)) },
-                trailingIcon = { Icon(Icons.Default.ExpandMore, null, modifier = Modifier.size(16.dp)) },
-                modifier = Modifier.weight(1f, fill = false),
+        if (selecting) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { selectedIds = emptySet() }) {
+                    Icon(Icons.Default.Close, contentDescription = "退出多选")
+                }
+                Text(
+                    text = "已选 ${selectedIds.size} 项",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { selectedIds = if (allSelected) emptySet() else state.sessions.map { it.id }.toSet() },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text(if (allSelected) "取消全选" else "全选") }
+                TextButton(
+                    onClick = { exportSelected(state.sessions.filter { it.id in selectedIds }) },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("导出") }
+                TextButton(
+                    onClick = { batchDeleteIds = selectedIds },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            }
+        } else {
+            TopAppBar(
+                title = { Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge) },
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AssistChip(
+                    onClick = { showModelPicker = true },
+                    label = {
+                        Text(
+                            text = "${provider?.name ?: "未选择提供商"} · ${model?.displayName ?: "无模型"}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Terminal, null, modifier = Modifier.size(16.dp)) },
+                    trailingIcon = { Icon(Icons.Default.ExpandMore, null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
         }
         if (state.sessions.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -170,8 +228,14 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 items(state.sessions, key = { it.id }) { meta ->
                     SessionCard(
                         meta = meta,
+                        selecting = selecting,
+                        selected = meta.id in selectedIds,
                         menuOpen = menuFor == meta.id,
                         onOpen = { vm.openSession(meta.id) },
+                        onLongPress = { selectedIds = selectedIds + meta.id },
+                        onToggleSelect = {
+                            selectedIds = if (meta.id in selectedIds) selectedIds - meta.id else selectedIds + meta.id
+                        },
                         onMenuOpen = { menuFor = meta.id },
                         onMenuDismiss = { menuFor = null },
                         onRename = {
@@ -200,12 +264,14 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
         }
     }
 
-        ExtendedFloatingActionButton(
-            onClick = { vm.newSession() },
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("新对话") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
+        if (!selecting) {
+            ExtendedFloatingActionButton(
+                onClick = { vm.newSession() },
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("新对话") },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            )
+        }
     }
 
     if (showModelPicker) {
@@ -272,13 +338,31 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
             onConfirm = { vm.deleteSession(meta.id) },
         )
     }
+    batchDeleteIds?.let { ids ->
+        ConfirmDialog(
+            title = "删除会话",
+            text = "将永久删除选中的 ${ids.size} 个会话及其全部消息，且无法恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { batchDeleteIds = null },
+            onConfirm = {
+                vm.deleteSessions(ids)
+                selectedIds = emptySet()
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionCard(
     meta: SessionMeta,
+    selecting: Boolean,
+    selected: Boolean,
     menuOpen: Boolean,
     onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+    onToggleSelect: () -> Unit,
     onMenuOpen: () -> Unit,
     onMenuDismiss: () -> Unit,
     onRename: () -> Unit,
@@ -290,12 +374,22 @@ private fun SessionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen),
+            .combinedClickable(
+                onClick = { if (selecting) onToggleSelect() else onOpen() },
+                onLongClick = { if (selecting) onToggleSelect() else onLongPress() },
+            ),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selecting) {
+                    Checkbox(checked = selected, onCheckedChange = null)
+                    Spacer(Modifier.width(4.dp))
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = meta.title,
@@ -311,18 +405,20 @@ private fun SessionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Box {
-                    IconButton(onClick = onMenuOpen) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "会话操作")
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = onMenuDismiss) {
-                        DropdownMenuItem(text = { Text("重命名") }, onClick = onRename)
-                        DropdownMenuItem(text = { Text("系统提示词") }, onClick = onPrompt)
-                        DropdownMenuItem(text = { Text("导出会话（JSON）") }, onClick = onExport)
-                        DropdownMenuItem(
-                            text = { Text("删除会话", color = MaterialTheme.colorScheme.error) },
-                            onClick = onDelete,
-                        )
+                if (!selecting) {
+                    Box {
+                        IconButton(onClick = onMenuOpen) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "会话操作")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = onMenuDismiss) {
+                            DropdownMenuItem(text = { Text("重命名") }, onClick = onRename)
+                            DropdownMenuItem(text = { Text("系统提示词") }, onClick = onPrompt)
+                            DropdownMenuItem(text = { Text("导出会话（JSON）") }, onClick = onExport)
+                            DropdownMenuItem(
+                                text = { Text("删除会话", color = MaterialTheme.colorScheme.error) },
+                                onClick = onDelete,
+                            )
+                        }
                     }
                 }
             }

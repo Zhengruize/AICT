@@ -34,7 +34,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -322,11 +321,6 @@ private fun ModelsTab(vm: AppViewModel, state: AppUiState, onAdd: () -> Unit) {
                 onOpen = { vm.openProviderEdit(p.id) },
                 onToggle = { enabled -> vm.saveProvider(p.copy(enabled = enabled), null) },
             )
-        }
-        item {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = { vm.resetBuiltinProviders() }) { Text("恢复预置提供商") }
-            }
         }
     }
 }

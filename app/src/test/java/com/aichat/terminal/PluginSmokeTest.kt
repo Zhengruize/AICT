@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelProvider
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -15,7 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** 设置 → 插件管理 → 一键安装示例插件 → 查看详情，验证插件包与界面链路。 */
+/** 设置 → 插件管理 → 安装测试插件 zip → 查看详情，验证插件包与界面链路。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -47,6 +48,11 @@ class PluginSmokeTest {
         rule.waitForIdle()
     }
 
+    private fun sampleZip(): ByteArray =
+        requireNotNull(javaClass.classLoader?.getResourceAsStream("sample-plugins/aict.sample.toolbox.zip")) {
+            "缺少测试插件夹具 sample-plugins/aict.sample.toolbox.zip"
+        }.use { it.readBytes() }
+
     @Test
     fun installSampleToolboxFromPluginScreenAndOpenDetail() {
         rule.waitUntil(timeoutMillis = 10_000) { exists("开始新对话") || exists("新对话") }
@@ -56,11 +62,10 @@ class PluginSmokeTest {
         rule.onNode(hasText("插件管理", substring = true) and hasClickAction()).performScrollTo().performClick()
         rule.waitForIdle()
         waitText("导入插件 (.zip)")
-        clickExact("示例插件")
-        waitText("示例插件")
 
-        // 安装内置的文字工具箱示例（assets/sample-plugins/aict.sample.toolbox.zip）
-        clickFirst("文字工具箱")
+        // 通过 ViewModel 安装测试用文字工具箱 zip（app/src/test/resources/sample-plugins）
+        val vm = ViewModelProvider(rule.activity)[AppViewModel::class.java]
+        rule.runOnIdle { vm.installPluginBytes(sampleZip()) }
         waitText("文字工具箱  v1.0.0", timeout = 15_000)
         waitText("2 个工具")
         waitText("2 个工作流钩子")

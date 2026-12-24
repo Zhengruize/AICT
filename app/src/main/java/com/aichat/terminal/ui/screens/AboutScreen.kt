@@ -77,7 +77,7 @@ fun AboutScreen(vm: AppViewModel, @Suppress("UNUSED_PARAMETER") state: AppUiStat
                 Column {
                     Text("AICT", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "AI Chat Terminal · 版本 4.3.1 · Apache-2.0",
+                        "AI Chat Terminal · 版本 4.3.2 · Apache-2.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
