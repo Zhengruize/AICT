@@ -27,6 +27,7 @@ import com.aichat.terminal.data.ToolAsset
 import com.aichat.terminal.data.ToolCall
 import com.aichat.terminal.data.ToolCallMode
 import com.aichat.terminal.data.ToolRun
+import com.aichat.terminal.data.Usage
 import com.aichat.terminal.data.WebSearchData
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.newId
@@ -156,6 +157,10 @@ private fun findModel(
 const val MIN_TOOL_ROUNDS = 1
 const val MAX_TOOL_ROUNDS_LIMIT = 100
 
+/** draft 模式下未按工作流发布答复时的自动重试次数范围（默认值见 AppSettings.draftReplyRetries） */
+const val MIN_DRAFT_REPLY_RETRIES = 0
+const val MAX_DRAFT_REPLY_RETRIES = 10
+
 /** 一次生成过程中跨工具轮次共享的状态：当前轮次、本轮素材序号、草稿与已发布的答复。 */
 private class ToolRoundState(
     var round: Int = 0,
@@ -176,6 +181,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     private val pluginToolCallDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val pluginDialogWaiters = ConcurrentHashMap<String, CompletableDeferred<PluginDialogAnswer>>()
+    /** 当前生成轮次等待用户回答（ask_user / 插件对话框）的累计耗时，不计入工作过程用时 */
+    @Volatile
+    private var activeUserWaitCounter: java.util.concurrent.atomic.AtomicLong? = null
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -606,7 +614,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.3.2")
+                        put("versionName", "4.3.3")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -824,7 +832,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             .getOrElse { JsonObject(emptyMap()) }
                         ToolSpec(t.exposedName, t.description.ifBlank { t.title }, params)
                     }
-                    val specs = Tooling.specs(sessionSettings, model, searchAvailable = true, extraTools = pluginSpecs)
+                    val specs = Tooling.specs(
+                        sessionSettings, model, searchAvailable = true, extraTools = pluginSpecs,
+                        requireDraftMode = sess?.requireDraftMode ?: true,
+                    )
                     val arr = buildJsonArray {
                         specs.forEach { spec ->
                             add(buildJsonObject {
@@ -869,6 +880,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 pair.second,
                                 sessionSettings,
                                 state,
+                                requireDraftMode = sess?.requireDraftMode ?: true,
                             )
                         }
                     } finally {
@@ -965,10 +977,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val gate = CompletableDeferred<PluginDialogAnswer>()
         pluginDialogWaiters[reqId] = gate
         _state.update { it.copy(pluginDialog = PluginDialogRequest(reqId, spec)) }
+        val waitStart = System.currentTimeMillis()
         return try {
             withTimeoutOrNull(spec.timeoutMs) { gate.await() }
                 ?: PluginDialogAnswer(confirmed = false, cancelled = true, timedOut = true)
         } finally {
+            val waited = (System.currentTimeMillis() - waitStart).coerceAtLeast(0L)
+            activeUserWaitCounter?.addAndGet(waited)
             pluginDialogWaiters.remove(reqId)
             _state.update { st -> if (st.pluginDialog?.id == reqId) st.copy(pluginDialog = null) else st }
         }
@@ -1334,6 +1349,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { repo.loadSession(id)?.systemPrompt ?: "" }.getOrDefault("")
     }
 
+    suspend fun loadSessionRequireDraftMode(id: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { repo.loadSession(id)?.requireDraftMode ?: true }.getOrDefault(true)
+    }
+
     /** 从会话页直接打开某个提供商的编辑页（会正确结束当前会话的流式输出） */
     fun openProviderEditFromChat(providerId: String) {
         val st = _state.value
@@ -1437,22 +1456,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 保存系统提示词：sessionId 为空时只更新全局 */
-    fun savePrompts(sessionId: String?, sessionPrompt: String, globalPrompt: String) {
+    /** 保存系统提示词与当前会话的 draft 模式开关：sessionId 为空时只更新全局 */
+    fun savePrompts(sessionId: String?, sessionPrompt: String, globalPrompt: String, requireDraftMode: Boolean = true) {
         _state.update { it.copy(settings = it.settings.copy(globalSystemPrompt = globalPrompt)) }
         persistConfig()
         if (sessionId != null) {
             viewModelScope.launch {
                 val cur = _state.value.session
                 if (cur != null && cur.id == sessionId) {
-                    val updated = cur.copy(systemPrompt = sessionPrompt, updatedAt = System.currentTimeMillis())
+                    val updated = cur.copy(
+                        systemPrompt = sessionPrompt,
+                        requireDraftMode = requireDraftMode,
+                        updatedAt = System.currentTimeMillis(),
+                    )
                     _state.update { it.copy(session = updated) }
                     persistSessionNow(updated)
                 } else {
                     withContext(Dispatchers.IO) {
                         val s = repo.loadSession(sessionId) ?: return@withContext
                         saveMutex.withLock {
-                            runCatching { repo.saveSession(s.copy(systemPrompt = sessionPrompt, updatedAt = System.currentTimeMillis())) }
+                            runCatching {
+                                repo.saveSession(
+                                    s.copy(
+                                        systemPrompt = sessionPrompt,
+                                        requireDraftMode = requireDraftMode,
+                                        updatedAt = System.currentTimeMillis(),
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -1912,13 +1943,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else "${t.title}：${t.description}"
             ToolSpec(name = t.exposedName, description = desc, parameters = params)
         }
-        val tools = Tooling.specs(sessionSettings, model, searchAvailable, pluginToolSpecs)
-        // 只要本会话有可用工具（无论是直接调用还是 run_js 内 SDK 调用），就执行草稿 → 答复工作流
-        val hasWorkflow = tools.isNotEmpty()
+        val requireDraftMode = sessionBefore.requireDraftMode
+        val tools = Tooling.specs(
+            sessionSettings, model, searchAvailable, pluginToolSpecs,
+            requireDraftMode = requireDraftMode,
+        )
+        // 仅在勾选「要求遵从 draft 模式」且本会话有可用工具时，才执行草稿 → 答复工作流
+        val hasWorkflow = requireDraftMode && tools.isNotEmpty()
         val maxToolRounds = settings.maxToolRounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS_LIMIT)
+        val draftRetryLimit = settings.draftReplyRetries.coerceIn(MIN_DRAFT_REPLY_RETRIES, MAX_DRAFT_REPLY_RETRIES)
         val sdkEnabled = sessionSettings.toolCallMode != ToolCallMode.DIRECT_ONLY
-        val sdkTools = Tooling.sdkToolNames(sessionSettings, model, searchAvailable, pluginToolSpecs.map { it.name }.toSet())
-        val toolGuidance = Tooling.guidance(tools, sdkEnabled, sdkTools)
+        val sdkTools = Tooling.sdkToolNames(
+            sessionSettings, model, searchAvailable, pluginToolSpecs.map { it.name }.toSet(),
+            requireDraftMode = requireDraftMode,
+        )
+        val toolGuidance = Tooling.guidance(tools, sdkEnabled, sdkTools, requireDraftMode)
         val basePrompt = sessionBefore.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
         var systemPrompt = basePrompt
         if (toolGuidance.isNotBlank()) {
@@ -1930,9 +1969,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         stopRequested = false
         lastAutoSaveAt = 0L
+        val turnWaitCounter = java.util.concurrent.atomic.AtomicLong(0L)
+        activeUserWaitCounter = turnWaitCounter
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
             var lastAssistantId: String? = null
+            val toolState = ToolRoundState()
             try {
                 // 插件 beforeRequest 钩子：每次提问前按上下文向系统提示词追加指令（工作流扩展）
                 val hookCtx = buildJsonObject {
@@ -1960,7 +2002,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 var round = sessionBefore.messages.count { it.role == Role.ASSISTANT }
                 var toolRound = 0
                 var firstRound = true
-                val toolState = ToolRoundState()
                 while (true) {
                     round++
                     toolRound++
@@ -2030,7 +2071,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (stopRequested) return@launch
 
-                    val historyForRequest = withAssistant.messages.dropLast(1)
+                    val baseHistory = withAssistant.messages.dropLast(1)
                     var calls: List<ToolCall> = emptyList()
                     var failed = false
                     val protocolAdapter = if (provider.pluginProtocolId.isNotBlank()) pluginManager.protocolAdapterFor(provider) else null
@@ -2040,68 +2081,125 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         break
                     }
-                    ApiClient.streamChat(
-                        ChatRequest(
-                            provider = provider,
-                            model = requestModel,
-                            apiKey = key,
-                            systemPrompt = roundSystemPrompt,
-                            history = historyForRequest,
-                            tools = tools,
-                            customProtocol = protocolAdapter,
-                        ),
-                    ) { call -> activeCall = call }.collect { ev ->
-                        when (ev) {
-                            is StreamEvent.Text -> {
-                                if (hasWorkflow) {
-                                    // 工作流模式下，reply 之前的普通文字只作为过程记录（默认折叠展示）
-                                    roundText.append(ev.delta)
-                                    val snapshot = roundText.toString()
-                                    updateAssistant(sessionBefore.id, assistant.id) { m ->
-                                        if (m.processText == snapshot) m else m.copy(processText = snapshot)
-                                    }
-                                } else {
-                                    updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = m.content + ev.delta) }
+                    val workflowViaSdk = hasWorkflow && tools.none { it.name == Tooling.REPLY }
+                    var draftRetryCount = 0
+                    var draftRetryText: String? = null
+                    var draftRetryNudge: String? = null
+                    var carriedUsage: Usage? = null
+                    // draft 模式下模型未调用工具/ reply 时：自动携带上一次文字提示它补 draft → reply（可在设置中调重试次数），
+                    // 超过重试次数后降级为普通答复，避免正文被藏进 processText。
+                    while (true) {
+                        calls = emptyList()
+                        failed = false
+                        val requestHistory = buildList {
+                            addAll(baseHistory)
+                            if (draftRetryNudge != null) {
+                                draftRetryText?.takeIf { it.isNotBlank() }?.let {
+                                    add(ChatMessage(role = Role.ASSISTANT, content = it))
                                 }
-                                if (_state.value.phase != StreamPhase.ANSWERING) {
-                                    _state.update { s -> if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.ANSWERING) else s }
-                                }
-                                maybeAutoSave()
-                            }
-                            is StreamEvent.Reasoning -> {
-                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(reasoning = m.reasoning + ev.delta) }
-                                _state.update { s ->
-                                    if (s.streamingSessionId == sessionBefore.id && s.phase == StreamPhase.WAITING) s.copy(phase = StreamPhase.THINKING) else s
-                                }
-                                maybeAutoSave()
-                            }
-                            is StreamEvent.UsageUpdate -> {
-                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(usage = ev.usage) }
-                            }
-                            is StreamEvent.ToolCalls -> {
-                                calls = ev.calls
-                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(toolCalls = ev.calls) }
-                                maybeAutoSave()
-                            }
-                            is StreamEvent.Done -> Unit
-                            is StreamEvent.Failure -> {
-                                failed = true
-                                updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ev.message) }
+                                add(ChatMessage(role = Role.USER, content = draftRetryNudge!!))
                             }
                         }
-                    }
-                    activeCall = null
+                        ApiClient.streamChat(
+                            ChatRequest(
+                                provider = provider,
+                                model = requestModel,
+                                apiKey = key,
+                                systemPrompt = roundSystemPrompt,
+                                history = requestHistory,
+                                tools = tools,
+                                customProtocol = protocolAdapter,
+                            ),
+                        ) { call -> activeCall = call }.collect { ev ->
+                            when (ev) {
+                                is StreamEvent.Text -> {
+                                    if (hasWorkflow) {
+                                        // 工作流模式下，reply 之前的普通文字只作为过程记录（默认折叠展示）
+                                        roundText.append(ev.delta)
+                                        val snapshot = roundText.toString()
+                                        updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                            if (m.processText == snapshot) m else m.copy(processText = snapshot)
+                                        }
+                                    } else {
+                                        updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(content = m.content + ev.delta) }
+                                    }
+                                    if (_state.value.phase != StreamPhase.ANSWERING) {
+                                        _state.update { s -> if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.ANSWERING) else s }
+                                    }
+                                    maybeAutoSave()
+                                }
+                                is StreamEvent.Reasoning -> {
+                                    updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(reasoning = m.reasoning + ev.delta) }
+                                    _state.update { s ->
+                                        if (s.streamingSessionId == sessionBefore.id && s.phase == StreamPhase.WAITING) s.copy(phase = StreamPhase.THINKING) else s
+                                    }
+                                    maybeAutoSave()
+                                }
+                                is StreamEvent.UsageUpdate -> {
+                                    updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                        m.copy(usage = addUsage(carriedUsage, ev.usage))
+                                    }
+                                }
+                                is StreamEvent.ToolCalls -> {
+                                    calls = ev.calls
+                                    updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(toolCalls = ev.calls) }
+                                    maybeAutoSave()
+                                }
+                                is StreamEvent.Done -> Unit
+                                is StreamEvent.Failure -> {
+                                    failed = true
+                                    updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ev.message) }
+                                }
+                            }
+                        }
+                        activeCall = null
 
-                    if (stopRequested || failed) break
-                    if (calls.isEmpty()) {
-                        if (hasWorkflow) {
-                            // 未按工作流调用 reply：不把普通文字当作答复，直接报错
+                        if (stopRequested || failed) break
+                        if (calls.isNotEmpty()) break
+                        if (!hasWorkflow) break
+                        val attemptText = roundText.toString().trim().ifBlank { draftRetryText.orEmpty() }.trim()
+                        if (draftRetryCount < draftRetryLimit) {
+                            draftRetryCount++
+                            draftRetryText = attemptText
+                            draftRetryNudge = buildDraftRetryNudge(workflowViaSdk, attemptText.isNotBlank())
+                            carriedUsage = _state.value.session?.messages?.firstOrNull { it.id == assistant.id }?.usage ?: carriedUsage
                             updateAssistant(sessionBefore.id, assistant.id) { m ->
-                                m.copy(error = "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），本轮已中止")
+                                m.copy(processText = "", reasoning = "", toolCalls = emptyList(), usage = carriedUsage)
+                            }
+                            roundText.setLength(0)
+                            _state.update { s ->
+                                if (s.streamingSessionId == sessionBefore.id) s.copy(phase = StreamPhase.WAITING) else s
+                            }
+                            continue
+                        }
+                        // 重试耗尽：有正文就降级为正式答复并提示；空正文则报错
+                        if (attemptText.isNotBlank()) {
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                m.copy(
+                                    content = attemptText,
+                                    processText = "",
+                                    error = if (draftRetryCount > 0) {
+                                        "模型未按 draft 模式调用 reply（已自动重试 $draftRetryCount 次），已将普通文字降级为正式答复"
+                                    } else {
+                                        "模型未按 draft 模式调用 reply，已将普通文字降级为正式答复"
+                                    },
+                                )
+                            }
+                        } else {
+                            updateAssistant(sessionBefore.id, assistant.id) { m ->
+                                m.copy(
+                                    error = if (draftRetryCount > 0) {
+                                        "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），已自动重试 $draftRetryCount 次"
+                                    } else {
+                                        "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），本轮已中止"
+                                    },
+                                )
                             }
                         }
                         break
                     }
+                    if (stopRequested || failed) break
+                    if (calls.isEmpty()) break
                     if (toolRound > maxToolRounds) {
                         updateAssistant(sessionBefore.id, assistant.id) { m ->
                             m.copy(
@@ -2154,7 +2252,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 resultText = beforeHook.result ?: "",
                             )
                         } else {
-                            executeTool(effectiveCall, callId, model, sessionSettings, toolState, extraRuns) { sub ->
+                            executeTool(
+                                effectiveCall, callId, model, sessionSettings, toolState,
+                                requireDraftMode = requireDraftMode, extraRuns = extraRuns,
+                            ) { sub ->
                                 updateAssistant(sessionBefore.id, assistant.id) { m ->
                                     if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
                                 }
@@ -2206,8 +2307,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 withContext(NonCancellable) {
-                    finishGeneration(sessionBefore.id, lastAssistantId.orEmpty())
+                    finishGeneration(sessionBefore.id, lastAssistantId.orEmpty(), turnWaitCounter.get())
                 }
+                if (activeUserWaitCounter === turnWaitCounter) activeUserWaitCounter = null
             }
         }
     }
@@ -2348,12 +2450,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** 累加两次请求的 token 用量（draft 重试时保留前面尝试的消耗）。 */
+    private fun addUsage(a: Usage?, b: Usage?): Usage? {
+        if (a == null) return b
+        if (b == null) return a
+        return Usage(
+            inputTokens = a.inputTokens + b.inputTokens,
+            outputTokens = a.outputTokens + b.outputTokens,
+            totalTokens = a.totalTokens + b.totalTokens,
+            reasoningTokens = a.reasoningTokens + b.reasoningTokens,
+            cachedTokens = a.cachedTokens + b.cachedTokens,
+        )
+    }
+
+    /** draft 模式下模型未调用工具/reply 时追加的校验提示（仅进入本次请求历史，不落盘）。 */
+    private fun buildDraftRetryNudge(viaSdk: Boolean, hasDraftText: Boolean): String {
+        val how = if (viaSdk) "在 run_js 内先调用 aict.draft({content}) 写入完整答复，再调用 aict.reply() 发布"
+        else "先调用 draft 工具写入完整答复（需要插图时再调用 add_assets），最后调用 reply 工具发布"
+        return buildString {
+            append("【系统自动校验：上一条回复未完成 draft 模式】\n")
+            append(if (hasDraftText) {
+                "你刚才直接输出了普通文字，但没有调用工具发布，用户看不到这段文字。请立即${how}；可以直接沿用上一条回复的文字，不要只回复说明。"
+            } else {
+                "你刚才没有调用工具发布任何可展示的答复。请立即${how}。"
+            })
+        }
+    }
+
     private suspend fun executeTool(
         call: ToolCall,
         callId: String,
         model: ModelConfig,
         settings: AppSettings,
         state: ToolRoundState,
+        requireDraftMode: Boolean = true,
         extraRuns: MutableList<ToolRun>? = null,
         onSubRun: ((ToolRun) -> Unit)? = null,
     ): ToolRun {
@@ -2605,7 +2735,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val sdkRuns: MutableList<ToolRun> = java.util.Collections.synchronizedList(ArrayList())
                     // 仅一般调用模式：run_js 只作计算器，不安装 aict SDK；其它模式按会话开关限制可用工具
                     val pluginToolNames = pluginManager.pluginToolSpecs().map { it.exposedName }.toSet()
-                    val sdkAllowed = Tooling.sdkToolNames(settings, model, searchAvailable = false, extraNames = pluginToolNames)
+                    val sdkAllowed = Tooling.sdkToolNames(
+                        settings, model, searchAvailable = false, extraNames = pluginToolNames,
+                        requireDraftMode = requireDraftMode,
+                    )
                     val bridge = if (sdkAllowed.isEmpty()) {
                         null
                     } else {
@@ -2619,7 +2752,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             val subId = "sdk_" + newId()
                             val subCall = ToolCall(id = subId, name = toolName, arguments = paramsJson)
-                            val subRun = runBlocking { executeTool(subCall, subId, model, settings, state) }
+                            val subRun = runBlocking {
+                                executeTool(subCall, subId, model, settings, state, requireDraftMode = requireDraftMode)
+                            }
                             sdkRuns.add(subRun)
                             onSubRun?.invoke(subRun)
                             if (subRun.status == "error") {
@@ -2833,22 +2968,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 把整轮工作过程耗时写入该轮最后一条助手消息：从本轮首条助手消息创建时算起，到最后一条消息定稿为止。 */
-    private fun stampTurnDuration(messages: List<ChatMessage>, lastId: String, endAt: Long): List<ChatMessage> {
+    private fun stampTurnDuration(
+        messages: List<ChatMessage>,
+        lastId: String,
+        endAt: Long,
+        excludedWaitMs: Long = 0L,
+    ): List<ChatMessage> {
         val idx = messages.indexOfLast { it.id == lastId }
         if (idx < 0) return messages
         var start = idx
         while (start > 0 && messages[start - 1].role == Role.ASSISTANT) start--
-        val elapsed = (endAt - messages[start].createdAt).coerceAtLeast(1L)
+        val elapsed = (endAt - messages[start].createdAt - excludedWaitMs.coerceAtLeast(0L)).coerceAtLeast(1L)
         return messages.mapIndexed { i, m -> if (i == idx) m.copy(turnDurationMs = elapsed) else m }
     }
 
-    private suspend fun finishGeneration(sessionId: String, messageId: String) {
+    private suspend fun finishGeneration(sessionId: String, messageId: String, excludedWaitMs: Long = 0L) {
         activeCall = null
         val now = System.currentTimeMillis()
         val live = _state.value.session?.takeIf { it.id == sessionId }
         if (live != null) {
             val finalized = live.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
-            val msgs = stampTurnDuration(finalized, messageId, now)
+            val msgs = stampTurnDuration(finalized, messageId, now, excludedWaitMs)
             val updated = live.copy(messages = msgs, updatedAt = now)
             _state.update { s ->
                 if (s.session?.id == sessionId) {
@@ -2869,7 +3009,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val disk = repo.loadSession(sessionId)
                     if (disk != null) {
                         val finalized = disk.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
-                        val msgs = stampTurnDuration(finalized, messageId, now)
+                        val msgs = stampTurnDuration(finalized, messageId, now, excludedWaitMs)
                         runCatching { repo.saveSession(disk.copy(messages = msgs, updatedAt = now)) }
                     }
                 }

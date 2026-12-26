@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
@@ -84,6 +85,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
     var showGlobalPrompt by remember { mutableStateOf(false) }
     var showClearAll by remember { mutableStateOf(false) }
     var showMaxRounds by remember { mutableStateOf(false) }
+    var showDraftRetries by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -299,6 +301,13 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                     subtitle = "当前 $maxRounds 轮 · 可调范围 1–100",
                     onClick = { showMaxRounds = true },
                 )
+                val retries = settings.draftReplyRetries.coerceIn(0, 10)
+                SettingRow(
+                    icon = Icons.Default.Refresh,
+                    title = "draft 模式未回复重试次数",
+                    subtitle = "当前 $retries 次 · 范围 0–10 · 默认 3",
+                    onClick = { showDraftRetries = true },
+                )
             }
 
             SettingsCard("数据") {
@@ -357,7 +366,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Info,
                     title = "关于 AICT",
-                    subtitle = "版本 4.3.2 · 开源许可与说明",
+                    subtitle = "版本 4.3.3 · 开源许可与说明",
                     onClick = { vm.openAbout() },
                 )
             }
@@ -386,13 +395,34 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
             },
         )
     }
+    if (showDraftRetries) {
+        TextInputDialog(
+            title = "draft 模式未回复重试次数",
+            initial = settings.draftReplyRetries.coerceIn(0, 10).toString(),
+            label = "次数（0–10）",
+            placeholder = "3",
+            confirmLabel = "保存",
+            numeric = true,
+            onDismiss = { showDraftRetries = false },
+            onConfirm = { raw ->
+                val n = raw.trim().toIntOrNull()
+                if (n == null || n !in 0..10) {
+                    vm.toast("请输入 0–10 之间的整数")
+                } else {
+                    vm.updateSettings { it.copy(draftReplyRetries = n) }
+                    vm.toast("draft 模式未回复重试次数已设为 $n 次")
+                    showDraftRetries = false
+                }
+            },
+        )
+    }
     if (showGlobalPrompt) {
         SessionPromptDialog(
             sessionPrompt = "",
             globalPrompt = settings.globalSystemPrompt,
             isGlobalOnly = true,
             onDismiss = { showGlobalPrompt = false },
-            onSave = { _, gp ->
+            onSave = { _, gp, _ ->
                 vm.savePrompts(null, "", gp)
                 showGlobalPrompt = false
             },

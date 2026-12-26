@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js / ask_user** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.3.2** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.3.3** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -87,7 +87,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 | `reply` | 把当前草稿直接作为正式答复发布，调用后本轮工具循环立即结束 |
 
 - **run_js 内置 SDK**：脚本中可用的全局对象 `aict` 把现有工具封装成同步方法，参数与直接调用对应工具相同、返回值就是该工具的结果文本（失败抛 `Error`）：`aict.drawSvg({svg, title?, description?})`、`aict.drawChart({chart_type, labels, series, ...})`、`aict.drawFlow({nodes, edges, ...})`、`aict.draft({content})`、`aict.readDraft()`、`aict.editDraft({old_string, new_string, replace_all?})`、`aict.addAssets({asset_id, above?, below?})`、`aict.reply()`、`aict.askUser({question, options?, allowCustom?, timeoutSeconds?, title?, placeholder?})`（兼容 snake_case 别名）；`websearch` 与 `view-assets` 不能在 `run_js` 内调用。`aict.askUser` 会阻塞弹出原生提问对话框并返回 JSON 文本（`JSON.parse` 后按 `answered / answer / choice / selected` 在同一个脚本里分支处理，省去往返 Token；等待用户回答期间不计入 10 秒超时）。SDK 调用与直接调用共用同一套工具实现和素材编号规则（同一轮内多个素材按生成顺序递增），例如在 JS 里算出函数坐标后直接拼进 SVG 并调用 `aict.drawSvg`；SDK 生成的素材同样会出现在消息工具卡片中、可用于 `add_assets` / `view-assets`
-- 每个会话在输入栏的「工具」下拉框中复选启用 `run_js` / `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`（不开启的工具不会发送给模型）；只要启用任一工具，就会自动附带 5 个草稿工作流工具，全部关闭且搜索禁止则退回普通对话
+- 每个会话在输入栏的「工具」下拉框中复选启用 `run_js` / `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`（不开启的工具不会发送给模型）；草稿工作流由系统提示词对话框中的「要求遵从 draft 模式」复选框控制（默认勾选：附带 5 个草稿工作流工具并注入强引导；取消勾选则不下发、普通文字直接作为最终答复）。工具全关且搜索禁止时同样退回普通对话
 - **工具调用方式（会话级）**：输入栏 `调用` 下拉框可切换三种模式——
   - **两者皆允许（默认）**：工具既可被直接调用，也可在 `run_js` 内通过 `aict` SDK 调用
   - **仅 JS 调用**：只下发 `run_js` 一个工具；`websearch` / `view-assets` 不可用（无 SDK 等价物），绘图、草稿工作流与提问（`aict.askUser`）只能经 `aict` 调用；提示词会强制「一次或多次 run_js 内通过 aict.draft → aict.reply 发布」
@@ -123,6 +123,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V4.3.3 draft 模式可选与失败兜底**：系统提示词对话框新增会话级「要求遵从 draft 模式」复选框（默认勾选）；勾选时自动注入强引导系统提示词并下发 `draft → add_assets → reply`，未勾选时不附带草稿工作流，普通文字直接作为答复。勾选后模型未调用 `reply` 直接输出文字时，自动带校验提示重试（设置 → 工具调用可调，默认 3 次、范围 0–10），次数耗尽后把文字降级为正式答复并显示告警；导出/导入补上 `error` 字段；工作过程用时扣除 `ask_user`/对话框等待用户的时间
 - **V4.3.2 细节修复**：会话列表预览剥离 Markdown / 公式格式控制符；会话卡片长按进入多选（全选 / 批量导出 / 批量删除，返回键退出）；移除提供商页「恢复预置提供商」按钮与插件页「示例插件」入口（内置示例 zip 不再随 APK 分发）
 - **V4.3 界面精简与统一管理页**：
   - 「提供商」页顶部改为 `模型 / 搜索` 左右切换条：搜索服务从设置里移出，可自行添加（DeepSeek 兼容 / Tavily 兼容接口）与删除，卡片只保留名称、状态与关键操作
@@ -184,7 +185,8 @@ AIChatTerminal/
 │   └── ui/                      theme、components（Markdown/公式/表格/消息/工具卡片/参数面板/模型选择）、screens
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
 ├── docs/PLUGINS.md              插件开发文档
-├── app/src/test/                83 个测试
+├── docs/CONTEXT_MANAGEMENT_PLAN.md  上下文管理规划（预算 / 瘦身 / 摘要 / 路线）
+├── app/src/test/                88 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -204,7 +206,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（83 个）
+### 测试（88 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -226,6 +228,7 @@ AIChatTerminal/
 | `PluginSmokeTest`（Robolectric + Compose UI） | 1 | 设置 → 插件管理 → 安装测试用文字工具箱 zip（`app/src/test/resources/sample-plugins`）→ 列表展示 → 详情页（配置、工具、钩子、面板、日志） |
 | `PluginChatSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：安装测试用文字工具箱 zip → 模型调用 `plugin_com_aict_sample_toolbox_word_count` → `draft → reply`；校验系统提示词含 beforeRequest 追加前缀、插件工具结果经 afterTool 改写 |
 | `SessionMultiSelectTest`（Robolectric + Compose UI） | 1 | 会话列表预览剥离 Markdown 格式符；长按卡片进入多选 → 全选 → 批量删除并确认 → 列表空态且磁盘无残留 |
+| `DraftModeTest`（Robolectric） | 5 | 取消勾选 draft 模式后不下发工作流、普通文字直接作为答复；勾选时未 reply 自动重试（提示历史）并在耗尽后降级为正式答复、累计 token；重试后 draft→reply 恢复发布；`ask_user` 等待时间不计入工作过程用时；默认值 / 强引导注入 / 提示词对话框保存 draft 开关 |
 | `PluginV4Test`（Robolectric） | 7 | 权限矩阵与功能开关（14 权限、单工具/钩子/动作关闭、恢复默认）、无域名限制网络与 filesystem 读写及关闭权限拒绝、Java 互操作开关、宿主 API 委派与权限拦截、beforeTool skip/参数改写 + beforeRequest 替换提示词/合并 params + generateTitle + 事件钩子 + 动作/主题/协议注册、自定义协议经 ApiClient 流式解析与工具事件；插件工具经 tools.call 嵌套调用另一插件工具无死锁 |
 | `PluginHostInstallTest`（Robolectric） | 1 | `plugins` 权限默认规则（未声明不授予、声明后授予、权限矩阵关闭立即拒绝）、`plugins.install` 仅允许插件私有目录内的 zip、文件不存在/越权路径报错且不触达宿主、合法 zip 经宿主信封返回 |
 | `ProviderHubTest`（Robolectric + Compose UI） | 1 | 提供商页：模型/搜索顶部切换 → 搜索页新增自定义 Tavily 搜索服务并保存 → 删除 → 安装注册 `registerCategory` 的插件后出现新分类、点击条目回调并提示 → 关闭分类功能开关后分类从顶部消失 |

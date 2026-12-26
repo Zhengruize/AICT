@@ -85,6 +85,7 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     var deleteTarget by remember { mutableStateOf<SessionMeta?>(null) }
     var promptTarget by remember { mutableStateOf<SessionMeta?>(null) }
     var promptSessionValue by remember { mutableStateOf("") }
+    var promptDraftMode by remember { mutableStateOf(true) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchDeleteIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -246,6 +247,7 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                             menuFor = null
                             scope.launch {
                                 val sp = withContext(Dispatchers.IO) { vm.loadSessionPrompt(meta.id) }
+                                promptDraftMode = withContext(Dispatchers.IO) { vm.loadSessionRequireDraftMode(meta.id) }
                                 promptSessionValue = sp
                                 promptTarget = meta
                             }
@@ -321,9 +323,10 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
         SessionPromptDialog(
             sessionPrompt = promptSessionValue,
             globalPrompt = state.settings.globalSystemPrompt,
+            requireDraftMode = promptDraftMode,
             onDismiss = { promptTarget = null },
-            onSave = { sp, gp ->
-                vm.savePrompts(meta.id, sp, gp)
+            onSave = { sp, gp, rd ->
+                vm.savePrompts(meta.id, sp, gp, rd)
                 promptTarget = null
             },
         )

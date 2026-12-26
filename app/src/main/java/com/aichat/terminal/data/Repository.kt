@@ -169,6 +169,7 @@ class Repository(context: Context) {
                     toolRunJs = s.toolRunJs,
                     toolAskUser = s.toolAskUser,
                     toolCallMode = s.toolCallMode,
+                    requireDraftMode = s.requireDraftMode,
                     messages = s.messages.map { m ->
                         ExportMessage(
                             id = m.id,
@@ -181,6 +182,7 @@ class Repository(context: Context) {
                             providerName = m.providerName,
                             usage = m.usage,
                             stopped = m.stopped,
+                            error = m.error,
                             attachments = m.attachments.map { a -> toExportAttachment(a) },
                             webSearchRequested = m.webSearchRequested,
                             search = m.search,
@@ -239,6 +241,7 @@ class Repository(context: Context) {
                 providerName = m.providerName,
                 usage = m.usage,
                 stopped = m.stopped,
+                error = m.error,
                 webSearchRequested = m.webSearchRequested,
                 search = m.search,
                 toolCalls = m.toolCalls,
@@ -261,6 +264,7 @@ class Repository(context: Context) {
             toolRunJs = e.toolRunJs,
             toolAskUser = e.toolAskUser,
             toolCallMode = e.toolCallMode,
+            requireDraftMode = e.requireDraftMode,
         )
         saveSession(s)
         return s

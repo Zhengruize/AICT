@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1463,11 +1464,13 @@ fun SessionPromptDialog(
     sessionPrompt: String,
     globalPrompt: String,
     isGlobalOnly: Boolean = false,
+    requireDraftMode: Boolean = true,
     onDismiss: () -> Unit,
-    onSave: (sessionPrompt: String, globalPrompt: String) -> Unit,
+    onSave: (sessionPrompt: String, globalPrompt: String, requireDraftMode: Boolean) -> Unit,
 ) {
     var sp by remember { mutableStateOf(sessionPrompt) }
     var gp by remember { mutableStateOf(globalPrompt) }
+    var rd by remember { mutableStateOf(requireDraftMode) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isGlobalOnly) "全局系统提示词" else "系统提示词") },
@@ -1499,9 +1502,26 @@ fun SessionPromptDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!isGlobalOnly) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { rd = !rd },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = rd, onCheckedChange = { rd = it })
+                        Spacer(Modifier.width(4.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("要求遵从 draft 模式", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "勾选后自动注入强引导：最终答复必须 draft → reply；不勾选则普通文字直接作为答复",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(sp, gp) }) { Text("保存") } },
+        confirmButton = { TextButton(onClick = { onSave(sp, gp, rd) }) { Text("保存") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

@@ -31,6 +31,7 @@ class RepositoryTest {
         val session = ChatSession(
             title = "导出测试",
             systemPrompt = "你是助手",
+            requireDraftMode = false,
             messages = listOf(
                 ChatMessage(
                     role = Role.USER,
@@ -44,6 +45,7 @@ class RepositoryTest {
                     role = Role.ASSISTANT,
                     content = "好的",
                     reasoning = "先分析",
+                    error = "示例失败原因",
                     usage = Usage(inputTokens = 10, outputTokens = 5, totalTokens = 15),
                 ),
             ),
@@ -60,6 +62,7 @@ class RepositoryTest {
         val s = imported[0]
         assertEquals("导出测试", s.title)
         assertEquals("你是助手", s.systemPrompt)
+        assertEquals("导出应保留 draft 模式开关", false, s.requireDraftMode)
         assertEquals(2, s.messages.size)
         val att0 = s.messages[0].attachments[0]
         assertTrue(File(att0.path).exists())
@@ -67,6 +70,7 @@ class RepositoryTest {
         assertEquals("文本内容", s.messages[0].attachments[1].text)
         val loaded = repo.loadSession(s.id)!!
         assertEquals("先分析", loaded.messages[1].reasoning)
+        assertEquals("导出/导入应保留 error 字段", "示例失败原因", loaded.messages[1].error)
         assertEquals(15, loaded.messages[1].usage!!.totalTokens)
 
         // 重复导入冲突时分配新 ID

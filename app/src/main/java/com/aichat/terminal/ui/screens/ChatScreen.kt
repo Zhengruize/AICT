@@ -893,9 +893,10 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
         SessionPromptDialog(
             sessionPrompt = session.systemPrompt,
             globalPrompt = state.settings.globalSystemPrompt,
+            requireDraftMode = session.requireDraftMode,
             onDismiss = { showPrompt = false },
-            onSave = { sp, gp ->
-                vm.savePrompts(session.id, sp, gp)
+            onSave = { sp, gp, rd ->
+                vm.savePrompts(session.id, sp, gp, rd)
                 showPrompt = false
             },
         )

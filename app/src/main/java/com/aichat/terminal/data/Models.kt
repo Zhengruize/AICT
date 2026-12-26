@@ -156,6 +156,8 @@ data class ChatSession(
     val toolAskUser: Boolean = true,
     /** 会话级工具调用方式：两者皆允许 / 仅 JS（run_js 内 SDK）/ 仅一般调用 */
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
+    /** 是否要求最终答复必须走 draft → reply 工作流（默认勾选；关闭时普通文本直接作为答复） */
+    val requireDraftMode: Boolean = true,
 )
 
 @Serializable
@@ -216,6 +218,8 @@ data class AppSettings(
     val aiGenerateTitle: Boolean = true,
     /** 单次提问内最多连续执行多少轮工具调用（1–100，默认 20），可在 设置 → 工具调用 调整 */
     val maxToolRounds: Int = 20,
+    /** draft 模式下模型未调用 reply 时的自动重试次数（0–10，默认 3），可在 设置 → 工具调用 调整 */
+    val draftReplyRetries: Int = 3,
 )
 
 @Serializable
@@ -254,6 +258,7 @@ data class ExportMessage(
     val providerName: String = "",
     val usage: Usage? = null,
     val stopped: Boolean = false,
+    val error: String? = null,
     val attachments: List<ExportAttachment> = emptyList(),
     val webSearchRequested: Boolean = false,
     val search: WebSearchData? = null,
@@ -357,6 +362,7 @@ data class ExportSession(
     /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
     val toolAskUser: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
+    val requireDraftMode: Boolean = true,
 )
 
 @Serializable

@@ -44,6 +44,7 @@ object Tooling {
         model: ModelConfig,
         searchAvailable: Boolean,
         extraTools: List<ToolSpec> = emptyList(),
+        requireDraftMode: Boolean = true,
     ): List<ToolSpec> {
         val list = ArrayList<ToolSpec>()
         val jsOnly = settings.toolCallMode == ToolCallMode.JS_ONLY
@@ -65,8 +66,8 @@ object Tooling {
             if (extraTools.isNotEmpty()) list.addAll(extraTools)
         }
         if (settings.toolRunJs) list.add(runJsSpec())
-        // 一般调用模式下，只要启用了任意工具，就附带完整的草稿 → 答复工作流
-        if (!jsOnly && list.isNotEmpty()) {
+        // 勾选「要求遵从 draft 模式」且启用任意工具时，附带完整的草稿 → 答复工作流
+        if (requireDraftMode && !jsOnly && list.isNotEmpty()) {
             list.add(draftSpec())
             list.add(readDraftSpec())
             list.add(editDraftSpec())
@@ -86,6 +87,7 @@ object Tooling {
         model: ModelConfig,
         searchAvailable: Boolean,
         extraNames: Set<String> = emptySet(),
+        requireDraftMode: Boolean = true,
     ): Set<String> {
         val names = LinkedHashSet<String>()
         if (settings.toolCallMode == ToolCallMode.DIRECT_ONLY) return names
@@ -93,7 +95,9 @@ object Tooling {
         if (settings.toolDrawChart) names.add(DRAW_CHART)
         if (settings.toolDrawFlow) names.add(DRAW_FLOW)
         if (settings.toolAskUser) names.add(ASK_USER)
-        if (specs(settings, model, searchAvailable).isNotEmpty()) names.addAll(WORKFLOW_TOOLS)
+        if (requireDraftMode && specs(settings, model, searchAvailable, requireDraftMode = requireDraftMode).isNotEmpty()) {
+            names.addAll(WORKFLOW_TOOLS)
+        }
         // 插件工具在允许 JS 调用的模式下也可经 aict.call 调用
         names.addAll(extraNames)
         return names
@@ -115,16 +119,19 @@ object Tooling {
         tools: List<ToolSpec>,
         sdkEnabled: Boolean = true,
         sdkTools: Set<String> = emptySet(),
+        requireDraftMode: Boolean = true,
     ): String {
         if (tools.isEmpty()) return ""
         val names = tools.map { it.name }
         val sdkActive = sdkEnabled && RUN_JS in names && sdkTools.isNotEmpty()
         val sdkOnly = sdkActive && REPLY !in names
+        val draftEnabled = requireDraftMode && (REPLY in names || sdkOnly)
         val sb = StringBuilder()
         sb.append("【工具使用说明】\n")
         sb.append("你可以调用以下工具来更好地完成任务：${names.joinToString("、")}。\n")
         if (sdkOnly) {
-            sb.append("- 本会话只允许通过 JS 调用工具：请调用 run_js，并在脚本里使用全局对象 aict 的 SDK 方法完成绘图、草稿工作流与提问（aict.askUser）；其它工具不会直接提供。\n")
+            val sdkScope = if (requireDraftMode) "绘图、草稿工作流与提问（aict.askUser）" else "绘图与提问（aict.askUser）"
+            sb.append("- 本会话只允许通过 JS 调用工具：请调用 run_js，并在脚本里使用全局对象 aict 的 SDK 方法完成${sdkScope}；其它工具不会直接提供。\n")
         }
         if (WEBSEARCH in names) {
             sb.append("- 当问题涉及最新信息、实时数据、具体事实或你不确定的内容时，调用 websearch 检索；回答中可用 [1] [2] 标注来源。\n")
@@ -157,19 +164,20 @@ object Tooling {
             if (ASK_USER in sdkTools) {
                 sb.append("- run_js 内可用 aict.askUser({question, options?, allowCustom?, timeoutSeconds?}) 向用户提问并阻塞等待回答；返回 JSON 文本，JSON.parse 后取 answered/answer/choice/selected，再在同一段脚本里按回答走不同分支（例如用户选 A 就执行 A 的处理），省去中间往返。用户思考等待期间不计入 run_js 的 10 秒执行超时。\n")
             }
-            sb.append("- run_js 内提供全局 SDK 对象 aict，参数与直接调用对应工具相同，返回值就是该工具的结果文本（失败时抛出 Error）：$docs。适合「用 JS 先算出数据/坐标，再直接生成 SVG / 图表 / 流程图」而不手抄参数，也可在同一次 run_js 里完成草稿 → 插图 → 发布；素材编号与直接调用共用同一套规则（如 svg_003_01、chart_003_02）。示例：const pts = xs.map(x => (x * 40 + 200) + ',' + (200 - x * x * 8)).join(' '); print(aict.drawSvg({ title: 'y = x²', svg: `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><polyline points=\"\${pts}\" fill=\"none\" stroke=\"#e53935\"/></svg>` }));。注意：websearch 与 view-assets 不能在 run_js 内调用。\n")
+            val draftHint = if (requireDraftMode) "，也可在同一次 run_js 里完成草稿 → 插图 → 发布" else ""
+            sb.append("- run_js 内提供全局 SDK 对象 aict，参数与直接调用对应工具相同，返回值就是该工具的结果文本（失败时抛出 Error）：$docs。适合「用 JS 先算出数据/坐标，再直接生成 SVG / 图表 / 流程图」而不手抄参数${draftHint}；素材编号与直接调用共用同一套规则（如 svg_003_01、chart_003_02）。示例：const pts = xs.map(x => (x * 40 + 200) + ',' + (200 - x * x * 8)).join(' '); print(aict.drawSvg({ title: 'y = x²', svg: `<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><polyline points=\"\${pts}\" fill=\"none\" stroke=\"#e53935\"/></svg>` }));。注意：websearch 与 view-assets 不能在 run_js 内调用。\n")
             if (extra.isNotEmpty()) {
                 sb.append("- 插件提供的扩展工具可在 run_js 内通过 aict.call(\"工具名\", {参数对象}) 调用（等价于 aict.callTool），可用工具：${extra.joinToString("、")}；返回值同样是结果文本。\n")
             }
         }
-        if (REPLY in names) {
+        if (requireDraftMode && REPLY in names) {
             sb.append("\n【答复工作流（必须严格遵守）】\n")
             sb.append("- 最终展示给用户的答复只能通过 reply 工具发布。调用 reply 之前你输出的普通文字不会直接作为答复展示（只会作为折叠的过程记录）。\n")
             sb.append("- 标准流程：1) 先用 websearch / draw-* 等工具准备素材；2) 调用 draft 写入完整草稿（Markdown 正式稿，正文不要手写图片语法）；3) 调用 add_assets 把素材按上文/下文精确插入草稿；4) 不确定草稿内容时调用 read_draft 核对；5) 需要修改时调用 edit_draft 做精确匹配替换，只有在需要整体重写时才再次调用 draft 覆盖（不鼓励）；6) 完成后必须调用 reply 发布，reply 之后本轮立即结束，不要再输出任何内容。\n")
             sb.append("- 即使不需要素材，也必须先调用 draft 写完整答复，再调用 reply 发布；不要跳过 reply，否则本轮会被判定为错误。\n")
             sb.append("- draft 的内容就是最终展示给用户的正式答复，请写成完整成品，不要写“我将……”“下面我来……”之类过程描述。\n")
             sb.append("- 素材编号形如 svg_001_01 / chart_002_01 / flow_004_03（前缀_轮数_本轮第几个），由绘图工具返回。add_assets 需要提供 asset_id 与位置上下文：above（插入点紧邻的上文原文）和/或 below（插入点紧邻的下文原文），至少提供一个；不要自己手写素材引用语法。\n")
-        } else if (sdkOnly) {
+        } else if (requireDraftMode && sdkOnly) {
             sb.append("\n【答复工作流（必须严格遵守，全部通过 run_js 内的 aict SDK）】\n")
             sb.append("- 工具只能通过 run_js 内的 aict 调用：用 aict.drawSvg / aict.drawChart / aict.drawFlow 准备素材，aict.draft({content}) 写入完整草稿，aict.addAssets({asset_id, above?, below?}) 插入素材，需要时 aict.readDraft() / aict.editDraft({old_string, new_string, replace_all?})，最后必须调用 aict.reply() 发布草稿。\n")
             sb.append("- aict.reply() 之后本轮立即结束，不要再输出任何内容；没有通过 aict.reply() 发布草稿就结束本轮会被判定为错误。\n")
@@ -177,6 +185,16 @@ object Tooling {
             sb.append("- 可以在同一次 run_js 里完成「计算 → 生成素材 → 打草稿 → 插素材 → 发布」，用 print() 输出返回结果便于检查素材编号。\n")
         }
         sb.append("- 不要在回复中暴露工具参数 JSON；用自然语言结合图片说明。\n")
+        if (draftEnabled) {
+            sb.append("\n【draft 模式强制要求（最高优先级，覆盖其它输出格式说明）】\n")
+            sb.append("- 本会话已勾选「要求遵从 draft 模式」：任何最终答复都必须先写入草稿再发布。未调用 reply 而直接输出的普通文字只会被当成工作过程，用户看不到，系统会判定未完成并自动重试。\n")
+            if (sdkOnly) {
+                sb.append("- 必须通过 run_js 内的 aict 完成：aict.draft({content}) 写入完整草稿 → 需要素材时 aict.addAssets({asset_id, above?, below?}) 插入 → 最后必须调用 aict.reply() 发布；aict.reply() 之后本轮立即结束。\n")
+            } else {
+                sb.append("- 必须调用工具完成：draft({content}) 写入完整草稿 → 需要素材时 add_assets({asset_id, above?, below?}) 插入 → 最后必须调用 reply() 发布；reply 之后本轮立即结束。\n")
+            }
+            sb.append("- 即使不需要素材、或用户要求简短，也必须先 draft 再 reply，不得跳过，不要直接在普通正文里作答。\n")
+        }
         return sb.toString()
     }
 
