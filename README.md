@@ -68,6 +68,7 @@
 | [常见问题 FAQ](docs/FAQ.md) | 安装、API Key、工具调用、上下文、插件安全 |
 | [插件开发文档](docs/PLUGINS.md) | 清单字段、JS/DEX API、钩子、面板、自定义协议与已知限制 |
 | [上下文管理规划](docs/CONTEXT_MANAGEMENT_PLAN.md) | 预算模型、分层瘦身、滚动摘要与路线 |
+| [插件间通信规划](docs/PLUGIN_COMMUNICATION_PLAN.md) | 事件总线、点对点调用、权限与防环设计（规划中） |
 | [开发与测试](docs/DEVELOPMENT.md) | 工程结构、构建命令、114 项单元测试清单 |
 | [更新记录 CHANGELOG](CHANGELOG.md) | 各版本变更 |
 | [路线图 ROADMAP](docs/ROADMAP.md) | 接下来准备做什么 |

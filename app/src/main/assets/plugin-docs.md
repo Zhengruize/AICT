@@ -778,3 +778,4 @@ AICT.registerCategory({
 - **无插件签名/市场**：安装确认框会展示 zip 的 SHA-256 指纹供人工核对，但不做签名验证或来源背书；`minHostVersion` / `dependencies` 只做基础安装与加载校验，不会自动安装依赖或求解版本冲突。
 - **自定义协议上下文**：`ctx.history` 已过统一预算/摘要/瘦身，但仍包含 `reasoning` / `processText` 等未计入内置估算的元数据；协议实现可按需忽略以控制体积。
 - **观察事件不保证事务性**：`onError` / `onContextBuild` 等只读事件失败只记日志，不会回滚或重试；需要可靠投递请由插件自行落盘与去重。
+- **无插件间通信 API**：插件之间目前只能通过 `tools.call` 间接调用对方的注册工具，没有事件总线或点对点 IPC；规划见 [插件间通信规划](https://github.com/Zhengruize/AICT/blob/main/docs/PLUGIN_COMMUNICATION_PLAN.md)。
