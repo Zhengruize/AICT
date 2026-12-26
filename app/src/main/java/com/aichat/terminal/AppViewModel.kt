@@ -11,6 +11,8 @@ import com.aichat.terminal.data.Attachment
 import com.aichat.terminal.data.AttachmentType
 import com.aichat.terminal.data.ChatMessage
 import com.aichat.terminal.data.ChatSession
+import com.aichat.terminal.data.ContextMeta
+import com.aichat.terminal.data.ContextSummary
 import com.aichat.terminal.data.ModelConfig
 import com.aichat.terminal.data.Presets
 import com.aichat.terminal.data.ProviderConfig
@@ -22,6 +24,7 @@ import com.aichat.terminal.data.SearchProviderKind
 import com.aichat.terminal.data.SearchResult
 import com.aichat.terminal.data.SecretStore
 import com.aichat.terminal.data.SessionMeta
+import com.aichat.terminal.data.SessionSearchHit
 import com.aichat.terminal.data.StoredConfig
 import com.aichat.terminal.data.ToolAsset
 import com.aichat.terminal.data.ToolCall
@@ -32,6 +35,9 @@ import com.aichat.terminal.data.WebSearchData
 import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.newId
 import com.aichat.terminal.data.supports
+import com.aichat.terminal.context.ContextEngine
+import com.aichat.terminal.context.ContextEngine.ContextReport
+import com.aichat.terminal.context.ContextEngine.ContextStats
 import com.aichat.terminal.net.ApiClient
 import com.aichat.terminal.net.ChatRequest
 import com.aichat.terminal.net.SearchClient
@@ -130,6 +136,8 @@ data class AppUiState(
     val pendingPluginInstall: PendingPluginInstall? = null,
     /** 插件通过 ui.dialog / ui.ask 弹出的阻塞式对话框（根节点全局渲染） */
     val pluginDialog: PluginDialogRequest? = null,
+    /** 正在手动画/自动生成上下文摘要（压缩中） */
+    val contextCompacting: Boolean = false,
     val streamingSessionId: String? = null,
     val streamingMessageId: String? = null,
     val phase: StreamPhase = StreamPhase.IDLE,
@@ -614,7 +622,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "4.3.3")
+                        put("versionName", "5.0.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -1496,7 +1504,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearMessages() {
         val s = _state.value.session ?: return
         if (_state.value.streamingSessionId == s.id) stopGeneration()
-        val updated = s.copy(messages = emptyList(), updatedAt = System.currentTimeMillis())
+        val updated = s.copy(
+            messages = emptyList(),
+            contextSummary = null,
+            contextMeta = ContextMeta(),
+            updatedAt = System.currentTimeMillis(),
+        )
         _state.update { it.copy(session = updated) }
         persistSession(updated)
         refreshSessions()
@@ -1849,6 +1862,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val titleBody = trimmed.ifBlank { attachmentLabel(orig.attachments.first()) }
             .replace('\n', ' ')
             .take(22)
+        val covered = ContextEngine.alignedCoveredCount(session.messages, session.contextSummary)
         val branch = ChatSession(
             title = "分支 · $titleBody",
             systemPrompt = session.systemPrompt,
@@ -1863,6 +1877,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolRunJs = session.toolRunJs,
             toolAskUser = session.toolAskUser,
             toolCallMode = session.toolCallMode,
+            requireDraftMode = session.requireDraftMode,
+            // 摘要只在其覆盖范围完全落在分支保留的前缀内时沿用
+            contextSummary = session.contextSummary?.takeIf { covered in 1..index },
+            contextMeta = session.contextMeta.copy(droppedMessageIds = emptyList()),
         )
         _state.update { it.copy(route = Route.Chat(branch.id), session = branch) }
         persistSession(branch)
@@ -1908,7 +1926,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        val base = session.copy(messages = remaining, updatedAt = System.currentTimeMillis())
+        val covered = ContextEngine.alignedCoveredCount(session.messages, session.contextSummary)
+        val keepSummary = session.contextSummary?.takeIf { covered in 1..lastUserIdx }
+        val base = session.copy(
+            messages = remaining,
+            contextSummary = keepSummary,
+            contextMeta = if (keepSummary == null) ContextMeta() else session.contextMeta.copy(droppedMessageIds = emptyList()),
+            updatedAt = System.currentTimeMillis(),
+        )
         _state.update { it.copy(session = base) }
         startGeneration(base, provider, model, key, useSearch)
     }
@@ -1934,15 +1959,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolCallMode = sessionBefore.toolCallMode,
         )
         // 已启用插件注册的工具：在非“仅 JS”模式直接下发给模型，在所有允许 JS 的模式下也可经 aict.call 调用
-        val pluginTools = pluginManager.pluginToolSpecs()
-        val pluginToolSpecs = pluginTools.map { t ->
-            val params = runCatching { Json.parseToJsonElement(t.parametersJson).jsonObject }
-                .getOrElse { Json.parseToJsonElement("""{"type":"object","properties":{}}""").jsonObject }
-            val desc = if (t.description.isBlank()) t.title
-            else if (t.description.startsWith(t.title)) t.description
-            else "${t.title}：${t.description}"
-            ToolSpec(name = t.exposedName, description = desc, parameters = params)
-        }
+        val pluginToolSpecs = buildPluginToolSpecs()
         val requireDraftMode = sessionBefore.requireDraftMode
         val tools = Tooling.specs(
             sessionSettings, model, searchAvailable, pluginToolSpecs,
@@ -1971,6 +1988,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lastAutoSaveAt = 0L
         val turnWaitCounter = java.util.concurrent.atomic.AtomicLong(0L)
         activeUserWaitCounter = turnWaitCounter
+        // 上下文诊断：记录本次生成最近一次请求的估算、丢弃与真实输入 token，收尾时写回 contextMeta
+        var lastContextStats: ContextStats? = null
+        var lastDroppedIds: List<String> = emptyList()
+        var lastRequestInputTokens = 0
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
             var lastAssistantId: String? = null
@@ -2091,8 +2112,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     while (true) {
                         calls = emptyList()
                         failed = false
+                        // 上下文管理：摘要覆盖 → 保留最近 N 轮 → 软阈值瘦身 → 硬阈值摘要/整轮裁剪
+                        val contextNow = _state.value.session?.takeIf { it.id == sessionBefore.id } ?: latestSession
+                        val ctxResult = buildRequestContext(
+                            session = contextNow,
+                            provider = provider,
+                            model = requestModel,
+                            apiKey = key,
+                            history = baseHistory,
+                            settings = settings,
+                            systemPrompt = roundSystemPrompt,
+                            tools = tools,
+                        )
+                        val ctxPlan = ctxResult.plan
+                        lastContextStats = ctxPlan.stats
+                        lastDroppedIds = ctxPlan.droppedMessageIds
+                        if (stopRequested) break
+                        if (ctxPlan.stats.blocked != null) {
+                            updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ctxPlan.stats.blocked) }
+                            failed = true
+                            break
+                        }
+                        val requestSystemPrompt = buildString {
+                            append(roundSystemPrompt)
+                            if (ctxPlan.systemSuffix.isNotBlank()) {
+                                if (isNotBlank()) append("\n\n")
+                                append(ctxPlan.systemSuffix)
+                            }
+                        }
                         val requestHistory = buildList {
-                            addAll(baseHistory)
+                            addAll(ctxPlan.history)
                             if (draftRetryNudge != null) {
                                 draftRetryText?.takeIf { it.isNotBlank() }?.let {
                                     add(ChatMessage(role = Role.ASSISTANT, content = it))
@@ -2105,7 +2154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 provider = provider,
                                 model = requestModel,
                                 apiKey = key,
-                                systemPrompt = roundSystemPrompt,
+                                systemPrompt = requestSystemPrompt,
                                 history = requestHistory,
                                 tools = tools,
                                 customProtocol = protocolAdapter,
@@ -2136,6 +2185,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     maybeAutoSave()
                                 }
                                 is StreamEvent.UsageUpdate -> {
+                                    if (ev.usage.inputTokens > 0) lastRequestInputTokens = ev.usage.inputTokens
                                     updateAssistant(sessionBefore.id, assistant.id) { m ->
                                         m.copy(usage = addUsage(carriedUsage, ev.usage))
                                     }
@@ -2307,11 +2357,347 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 withContext(NonCancellable) {
-                    finishGeneration(sessionBefore.id, lastAssistantId.orEmpty(), turnWaitCounter.get())
+                    finishGeneration(
+                        sessionBefore.id,
+                        lastAssistantId.orEmpty(),
+                        turnWaitCounter.get(),
+                        lastContextStats,
+                        lastDroppedIds,
+                        lastRequestInputTokens,
+                    )
                 }
                 if (activeUserWaitCounter === turnWaitCounter) activeUserWaitCounter = null
             }
         }
+    }
+
+    // ---------------- 上下文管理 ----------------
+
+    private fun buildPluginToolSpecs(): List<ToolSpec> = pluginManager.pluginToolSpecs().map { t ->
+        val params = runCatching { Json.parseToJsonElement(t.parametersJson).jsonObject }
+            .getOrElse { Json.parseToJsonElement("""{"type":"object","properties":{}}""").jsonObject }
+        val desc = if (t.description.isBlank()) t.title
+        else if (t.description.startsWith(t.title)) t.description
+        else "${t.title}：${t.description}"
+        ToolSpec(name = t.exposedName, description = desc, parameters = params)
+    }
+
+    /** 汇总当前会话的工具定义与系统提示词（与 startGeneration 相同的组装规则，供上下文诊断使用）。 */
+    private fun sessionToolsAndPrompt(session: ChatSession, model: ModelConfig, settings: AppSettings): Pair<List<ToolSpec>, String> {
+        val sp = currentSearchProvider()
+        val searchAvailable = session.searchMode != SearchMode.OFF && sp != null && searchKey(sp).isNotBlank()
+        val sessionSettings = settings.copy(
+            searchMode = session.searchMode,
+            toolDrawSvg = session.toolDrawSvg,
+            toolDrawChart = session.toolDrawChart,
+            toolDrawFlow = session.toolDrawFlow,
+            toolViewAssets = session.toolViewAssets,
+            toolRunJs = session.toolRunJs,
+            toolAskUser = session.toolAskUser,
+            toolCallMode = session.toolCallMode,
+        )
+        val pluginToolSpecs = buildPluginToolSpecs()
+        val tools = Tooling.specs(
+            sessionSettings, model, searchAvailable, pluginToolSpecs,
+            requireDraftMode = session.requireDraftMode,
+        )
+        val sdkEnabled = sessionSettings.toolCallMode != ToolCallMode.DIRECT_ONLY
+        val sdkTools = Tooling.sdkToolNames(
+            sessionSettings, model, searchAvailable, pluginToolSpecs.map { it.name }.toSet(),
+            requireDraftMode = session.requireDraftMode,
+        )
+        val guidance = Tooling.guidance(tools, sdkEnabled, sdkTools, session.requireDraftMode)
+        val basePrompt = session.systemPrompt.ifBlank { settings.globalSystemPrompt }.trim()
+        val systemPrompt = when {
+            guidance.isBlank() -> basePrompt
+            basePrompt.isBlank() -> guidance
+            else -> basePrompt + "\n\n" + guidance
+        }
+        return tools to systemPrompt
+    }
+
+    /** 摘要模型：设置里为空则跟随当前模型；指定的模型 id 仅在当前提供商内查找。 */
+    private fun summaryModelFor(provider: ProviderConfig, current: ModelConfig): ModelConfig {
+        val wanted = _state.value.settings.contextSummaryModel.trim()
+        if (wanted.isEmpty()) return current
+        return provider.models.firstOrNull { it.id == wanted || it.name == wanted } ?: current
+    }
+
+    private data class RequestContextResult(val plan: ContextEngine.ContextPlan)
+
+    /**
+     * 为一次模型请求准备上下文：规划 → 需要时生成滚动摘要（写回会话，原文不动）→ 重新规划 → 必要时硬裁剪。
+     */
+    private suspend fun buildRequestContext(
+        session: ChatSession,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        apiKey: String,
+        history: List<ChatMessage>,
+        settings: AppSettings,
+        systemPrompt: String,
+        tools: List<ToolSpec>,
+    ): RequestContextResult {
+        var summary = session.contextSummary
+        var plan = ContextEngine.plan(
+            messages = history,
+            summary = summary,
+            model = model,
+            settings = settings,
+            systemPrompt = systemPrompt,
+            tools = tools,
+            allowDrop = false,
+        )
+        var attempts = 0
+        while (plan.needsSummary && attempts < 2) {
+            attempts++
+            val covered = ContextEngine.alignedCoveredCount(history, summary)
+            val target = plan.summarizableUntil
+            if (target <= covered || target > history.size) break
+            val batch = history.subList(covered, target)
+            val summaryModel = summaryModelFor(provider, model)
+            val generated = generateContextSummary(provider, summaryModel, apiKey, summary?.text, batch)
+            if (generated.isNullOrBlank()) break
+            val newSummary = ContextSummary(
+                coveredUntilMessageId = history[target - 1].id,
+                coveredCount = target,
+                text = generated,
+                tokens = ContextEngine.estimateTextTokens(generated),
+                model = summaryModel.id,
+                updatedAt = System.currentTimeMillis(),
+            )
+            val latest = _state.value.session?.takeIf { it.id == session.id } ?: session
+            val updated = latest.copy(
+                contextSummary = newSummary,
+                contextMeta = latest.contextMeta.copy(compactedRounds = latest.contextMeta.compactedRounds + 1),
+                updatedAt = System.currentTimeMillis(),
+            )
+            _state.update { st -> if (st.session?.id == session.id) st.copy(session = updated) else st }
+            persistSessionNow(updated)
+            summary = newSummary
+            plan = ContextEngine.plan(
+                messages = history,
+                summary = summary,
+                model = model,
+                settings = settings,
+                systemPrompt = systemPrompt,
+                tools = tools,
+                allowDrop = false,
+            )
+        }
+        if (plan.needsSummary) {
+            // 摘要失败或达尝试次数上限：降级为瘦身 + 整轮裁剪，保证请求仍可发出
+            plan = ContextEngine.plan(
+                messages = history,
+                summary = summary,
+                model = model,
+                settings = settings,
+                systemPrompt = systemPrompt,
+                tools = tools,
+                allowDrop = true,
+            )
+        }
+        return RequestContextResult(plan)
+    }
+
+    /** 调用摘要模型生成/滚动更新会话纪要；失败返回 null（调用方降级为硬裁剪）。 */
+    private suspend fun generateContextSummary(
+        provider: ProviderConfig,
+        model: ModelConfig,
+        apiKey: String,
+        previousSummary: String?,
+        batch: List<ChatMessage>,
+    ): String? = withContext(Dispatchers.IO) {
+        // 摘要输入按摘要模型窗口做保守限制，避免摘要请求自身超窗
+        val summaryWindow = (model.contextWindow?.takeIf { it > 0 } ?: ContextEngine.DEFAULT_CONTEXT_WINDOW)
+        val reserve = (model.maxOutput?.takeIf { it > 0 } ?: 2_048).coerceAtMost(summaryWindow / 3)
+        val maxChars = ((summaryWindow - reserve - 1_024) * 0.8).toInt()
+            .coerceIn(2_000, ContextEngine.SUMMARY_INPUT_MAX_CHARS)
+        val batchText = ContextEngine.renderForSummary(batch, maxChars)
+        if (batchText.isBlank()) return@withContext null
+        val prompt = ContextEngine.buildSummaryPrompt(previousSummary, batchText)
+        val sb = StringBuilder()
+        val res = runCatching {
+            withTimeoutOrNull(90_000L) {
+                ApiClient.streamChat(
+                    ChatRequest(
+                        provider = provider,
+                        model = model,
+                        apiKey = apiKey,
+                        systemPrompt = ContextEngine.SUMMARY_SYSTEM_PROMPT,
+                        history = listOf(ChatMessage(role = Role.USER, content = prompt)),
+                        tools = emptyList(),
+                    ),
+                ) { call -> activeCall = call }.collect { ev ->
+                    when (ev) {
+                        is StreamEvent.Text -> sb.append(ev.delta)
+                        is StreamEvent.Failure -> error(ev.message)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        activeCall = null
+        if (res.isFailure) return@withContext null
+        ContextEngine.cleanSummaryOutput(sb.toString()).ifBlank { null }
+    }
+
+    /** 当前会话的上下文诊断报告（只读，不触发摘要请求）。 */
+    fun contextReport(): ContextReport? {
+        val st = _state.value
+        val session = st.session ?: return null
+        val settings = st.settings
+        val (provider, model) = findModel(st.providers, settings.currentProviderId, settings.currentModelId) ?: return null
+        val (tools, systemPrompt) = sessionToolsAndPrompt(session, model, settings)
+        val plan = ContextEngine.plan(
+            messages = session.messages,
+            summary = session.contextSummary,
+            model = model,
+            settings = settings,
+            systemPrompt = systemPrompt,
+            tools = tools,
+            allowDrop = false,
+        )
+        val covered = ContextEngine.alignedCoveredCount(session.messages, session.contextSummary)
+        val target = ContextEngine.summaryTargetCount(
+            session.messages,
+            covered,
+            ContextEngine.keepRecentRounds(settings),
+        )
+        return ContextReport(
+            stats = plan.stats,
+            summary = session.contextSummary,
+            compactedRounds = session.contextMeta.compactedRounds,
+            lastInputTokens = session.contextMeta.lastInputTokens,
+            summaryModelName = summaryModelFor(provider, model).displayName,
+            autoCompact = settings.contextAutoCompact,
+            keepRounds = ContextEngine.keepRecentRounds(settings),
+            canCompact = target > covered,
+            compactableMessages = (target - covered).coerceAtLeast(0),
+            needsSummary = plan.needsSummary,
+        )
+    }
+
+    /** 手动压缩当前会话：保留最近 N 轮原文，把更早且尚未摘要的轮次压缩为纪要。 */
+    fun compactContext() {
+        val st = _state.value
+        val session = st.session ?: return
+        if (st.streamingSessionId == session.id) {
+            toast("正在生成中，请稍候")
+            return
+        }
+        if (st.contextCompacting) return
+        val pair = findModel(st.providers, st.settings.currentProviderId, st.settings.currentModelId)
+        if (pair == null) {
+            toast("请先选择模型")
+            return
+        }
+        val (provider, model) = pair
+        val key = apiKey(provider.id)
+        if (key.isBlank()) {
+            toast("请先为「${provider.name}」设置 API Key")
+            return
+        }
+        val settings = st.settings
+        val covered = ContextEngine.alignedCoveredCount(session.messages, session.contextSummary)
+        val keep = ContextEngine.keepRecentRounds(settings)
+        val target = ContextEngine.summaryTargetCount(session.messages, covered, keep)
+        if (target <= covered) {
+            toast("当前没有可压缩的更早对话（保留最近 $keep 轮原文）")
+            return
+        }
+        _state.update { it.copy(contextCompacting = true) }
+        viewModelScope.launch {
+            val res = runCatching {
+                compactSessionContext(session.id, provider, model, key, target)
+            }
+            _state.update { it.copy(contextCompacting = false) }
+            res.fold(
+                onSuccess = {
+                    val savedTokens = ContextEngine.estimateHistoryTokens(
+                        session.messages.subList(covered, target),
+                    ) - (it?.tokens ?: 0)
+                    toast("已压缩 ${target - covered} 条历史消息为摘要（约节省 $savedTokens tokens，原文仍保留）")
+                },
+                onFailure = { e ->
+                    toast("压缩失败：${e.message ?: "摘要模型未返回内容"}")
+                },
+            )
+        }
+    }
+
+    private suspend fun compactSessionContext(
+        sessionId: String,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        apiKey: String,
+        target: Int,
+    ): ContextSummary {
+        val cur = _state.value.session?.takeIf { it.id == sessionId }
+            ?: withContext(Dispatchers.IO) { repo.loadSession(sessionId) }
+            ?: throw IllegalStateException("会话不存在")
+        val messages = cur.messages
+        val covered = ContextEngine.alignedCoveredCount(messages, cur.contextSummary)
+        if (target <= covered || target > messages.size) throw IllegalStateException("没有可压缩的历史")
+        val batch = messages.subList(covered, target)
+        val summaryModel = summaryModelFor(provider, model)
+        val text = generateContextSummary(provider, summaryModel, apiKey, cur.contextSummary?.text, batch)
+            ?: throw IllegalStateException("摘要模型未返回内容")
+        val newSummary = ContextSummary(
+            coveredUntilMessageId = messages[target - 1].id,
+            coveredCount = target,
+            text = text,
+            tokens = ContextEngine.estimateTextTokens(text),
+            model = summaryModel.id,
+            updatedAt = System.currentTimeMillis(),
+        )
+        val latest = _state.value.session?.takeIf { it.id == sessionId } ?: cur
+        val updated = latest.copy(
+            contextSummary = newSummary,
+            contextMeta = latest.contextMeta.copy(compactedRounds = latest.contextMeta.compactedRounds + 1),
+            updatedAt = System.currentTimeMillis(),
+        )
+        _state.update { st -> if (st.session?.id == sessionId) st.copy(session = updated) else st }
+        persistSessionNow(updated)
+        return newSummary
+    }
+
+    /** 编辑或清空当前会话的上下文摘要（传 null/空白表示清空，之后重新发送完整历史）。 */
+    fun updateContextSummary(newText: String?) {
+        val st = _state.value
+        val s = st.session ?: return
+        if (st.streamingSessionId == s.id) {
+            toast("正在生成中，请稍候")
+            return
+        }
+        val trimmed = newText?.trim().orEmpty()
+        val newSummary = if (trimmed.isEmpty()) {
+            null
+        } else {
+            (s.contextSummary ?: ContextSummary()).copy(
+                text = trimmed,
+                tokens = ContextEngine.estimateTextTokens(trimmed),
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        val updated = s.copy(
+            contextSummary = newSummary,
+            contextMeta = if (newSummary == null) {
+                s.contextMeta.copy(compactedRounds = 0, droppedMessageIds = emptyList())
+            } else {
+                s.contextMeta
+            },
+            updatedAt = System.currentTimeMillis(),
+        )
+        _state.update { it.copy(session = updated) }
+        persistSession(updated)
+        refreshSessions()
+        toast(if (newSummary == null) "已清空上下文摘要，将重新发送完整历史" else "上下文摘要已更新")
+    }
+
+    /** 会话搜索：在标题与消息文本中查找关键词。 */
+    suspend fun searchSessions(query: String): List<SessionSearchHit> = withContext(Dispatchers.IO) {
+        runCatching { repo.searchSessions(query) }.getOrDefault(emptyList())
     }
 
     // ---------------- 工具执行 ----------------
@@ -2982,14 +3368,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return messages.mapIndexed { i, m -> if (i == idx) m.copy(turnDurationMs = elapsed) else m }
     }
 
-    private suspend fun finishGeneration(sessionId: String, messageId: String, excludedWaitMs: Long = 0L) {
+    private suspend fun finishGeneration(
+        sessionId: String,
+        messageId: String,
+        excludedWaitMs: Long = 0L,
+        contextStats: ContextStats? = null,
+        droppedIds: List<String> = emptyList(),
+        requestInputTokens: Int = 0,
+    ) {
         activeCall = null
         val now = System.currentTimeMillis()
+        fun withContextMeta(s: ChatSession): ChatSession {
+            val meta = s.contextMeta.copy(
+                lastEstimateTokens = contextStats?.totalTokens ?: s.contextMeta.lastEstimateTokens,
+                lastInputTokens = if (requestInputTokens > 0) requestInputTokens else s.contextMeta.lastInputTokens,
+                droppedMessageIds = droppedIds,
+            )
+            return s.copy(contextMeta = meta)
+        }
         val live = _state.value.session?.takeIf { it.id == sessionId }
         if (live != null) {
             val finalized = live.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
             val msgs = stampTurnDuration(finalized, messageId, now, excludedWaitMs)
-            val updated = live.copy(messages = msgs, updatedAt = now)
+            val updated = withContextMeta(live.copy(messages = msgs, updatedAt = now))
             _state.update { s ->
                 if (s.session?.id == sessionId) {
                     s.copy(
@@ -3010,7 +3411,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (disk != null) {
                         val finalized = disk.messages.map { if (it.id == messageId) finalizeMessage(it) else it }
                         val msgs = stampTurnDuration(finalized, messageId, now, excludedWaitMs)
-                        runCatching { repo.saveSession(disk.copy(messages = msgs, updatedAt = now)) }
+                        runCatching { repo.saveSession(withContextMeta(disk.copy(messages = msgs, updatedAt = now))) }
                     }
                 }
             }

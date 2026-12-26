@@ -123,6 +123,7 @@ import com.aichat.terminal.data.attachmentLabel
 import com.aichat.terminal.data.supports
 import com.aichat.terminal.ui.components.AttachmentStrip
 import com.aichat.terminal.ui.components.ConfirmDialog
+import com.aichat.terminal.ui.components.ContextDialog
 import com.aichat.terminal.ui.components.EditMessageDialog
 import com.aichat.terminal.ui.components.AssistantTurnItem
 import com.aichat.terminal.ui.components.MessageItem
@@ -197,6 +198,7 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
     var showClear by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
+    var showContext by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     // ---------------- 录音 ----------------
@@ -397,6 +399,13 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                                 onClick = {
                                     menuOpen = false
                                     showPrompt = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("上下文与压缩") },
+                                onClick = {
+                                    menuOpen = false
+                                    showContext = true
                                 },
                             )
                             DropdownMenuItem(
@@ -929,6 +938,9 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
             onDismiss = { showDelete = false },
             onConfirm = { vm.deleteSession(session.id) },
         )
+    }
+    if (showContext) {
+        ContextDialog(vm = vm, state = state, onDismiss = { showContext = false })
     }
     if (showInfo) {
         val total = messages.sumOf { it.usage?.totalTokens ?: 0 }

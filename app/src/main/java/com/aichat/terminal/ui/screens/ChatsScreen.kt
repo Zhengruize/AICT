@@ -1,6 +1,7 @@
 package com.aichat.terminal.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,15 +20,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +40,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +69,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.aichat.terminal.AppUiState
 import com.aichat.terminal.AppViewModel
 import com.aichat.terminal.data.SessionMeta
+import com.aichat.terminal.data.SessionSearchHit
 import com.aichat.terminal.ui.components.ConfirmDialog
 import com.aichat.terminal.ui.components.ModelPickerSheet
 import com.aichat.terminal.ui.components.ParamSheet
@@ -67,6 +77,7 @@ import com.aichat.terminal.ui.components.SessionPromptDialog
 import com.aichat.terminal.ui.components.TextInputDialog
 import com.aichat.terminal.ui.components.formatRelativeTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -89,6 +100,10 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     var pendingExport by remember { mutableStateOf<String?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchDeleteIds by remember { mutableStateOf<Set<String>?>(null) }
+    var searchActive by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<SessionSearchHit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
     val selecting = selectedIds.isNotEmpty()
     val allSelected = state.sessions.isNotEmpty() && state.sessions.all { it.id in selectedIds }
 
@@ -96,7 +111,23 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
         val ids = state.sessions.mapTo(HashSet()) { it.id }
         if (selectedIds.any { it !in ids }) selectedIds = selectedIds.filter { it in ids }.toSet()
     }
+    LaunchedEffect(searchActive, query) {
+        if (!searchActive || query.isBlank()) {
+            hits = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        searching = true
+        delay(250)
+        val q = query
+        hits = withContext(Dispatchers.IO) { vm.searchSessions(q) }
+        searching = false
+    }
     BackHandler(enabled = selecting) { selectedIds = emptySet() }
+    BackHandler(enabled = !selecting && searchActive) {
+        searchActive = false
+        query = ""
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val data = pendingExport
@@ -168,9 +199,44 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) { Text("删除", color = MaterialTheme.colorScheme.error) }
             }
+        } else if (searchActive) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = {
+                    searchActive = false
+                    query = ""
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出搜索")
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索对话标题与内容") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    },
+                )
+            }
         } else {
             TopAppBar(
                 title = { Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    IconButton(onClick = {
+                        selectedIds = emptySet()
+                        searchActive = true
+                    }) {
+                        Icon(Icons.Default.Search, contentDescription = "搜索对话")
+                    }
+                },
             )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
@@ -191,7 +257,58 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 )
             }
         }
-        if (state.sessions.isEmpty()) {
+        if (searchActive) {
+            when {
+                query.isBlank() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "输入关键词搜索会话标题与消息内容",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(28.dp),
+                        )
+                    }
+                }
+                hits.isEmpty() && searching -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                hits.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("没有匹配的对话", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "试试更换关键词，或检查是否输入了完整词语。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(hits, key = { it.id }) { hit ->
+                            SearchHitCard(
+                                hit = hit,
+                                query = query,
+                                onClick = {
+                                    searchActive = false
+                                    query = ""
+                                    vm.openSession(hit.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (state.sessions.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -266,7 +383,7 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
         }
     }
 
-        if (!selecting) {
+        if (!selecting && !searchActive) {
             ExtendedFloatingActionButton(
                 onClick = { vm.newSession() },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
@@ -441,4 +558,94 @@ private fun SessionCard(
             }
         }
     }
+}
+
+
+@Composable
+private fun SearchHitCard(hit: SessionSearchHit, query: String, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = hit.title.ifBlank { "未命名对话" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = formatRelativeTime(hit.updatedAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (hit.snippet.isNotBlank()) {
+                HighlightedText(
+                    text = hit.snippet,
+                    query = query,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                )
+            }
+            Text(
+                text = buildString {
+                    if (hit.titleMatched) append("标题命中")
+                    if (hit.matchCount > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("命中 ${hit.matchCount} 条消息")
+                    }
+                    append(" · 共 ${hit.messageCount} 条消息")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HighlightedText(
+    text: String,
+    query: String,
+    style: androidx.compose.ui.text.TextStyle,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val q = query.trim()
+    if (q.isEmpty()) {
+        Text(text, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val lower = text.lowercase()
+    val lowerQ = q.lowercase()
+    val annotated = buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            val at = lower.indexOf(lowerQ, i)
+            if (at < 0) {
+                append(text.substring(i))
+                break
+            }
+            if (at > i) append(text.substring(i, at))
+            val end = (at + lowerQ.length).coerceAtMost(text.length)
+            withStyle(
+                SpanStyle(
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            ) { append(text.substring(at, end)) }
+            i = end
+        }
+    }
+    Text(annotated, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }

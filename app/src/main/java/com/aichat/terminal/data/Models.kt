@@ -135,6 +135,28 @@ data class ChatMessage(
     val turnDurationMs: Long = 0,
 )
 
+/** 上下文摘要：自动/手动把更早的消息压缩成的可追溯纪要（原文仍完整保存在本地会话中） */
+@Serializable
+data class ContextSummary(
+    /** 摘要覆盖到的最后一条消息 id（含） */
+    val coveredUntilMessageId: String = "",
+    /** 摘要覆盖的消息条数（从头开始连续计数，消息 id 失效时回退使用） */
+    val coveredCount: Int = 0,
+    val text: String = "",
+    val tokens: Int = 0,
+    val model: String = "",
+    val updatedAt: Long = 0,
+)
+
+/** 上下文诊断信息：最近一次请求的估算、真实用量与裁剪记录 */
+@Serializable
+data class ContextMeta(
+    val lastEstimateTokens: Int = 0,
+    val lastInputTokens: Int = 0,
+    val compactedRounds: Int = 0,
+    val droppedMessageIds: List<String> = emptyList(),
+)
+
 @Serializable
 data class ChatSession(
     val id: String = newId(),
@@ -158,6 +180,10 @@ data class ChatSession(
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     /** 是否要求最终答复必须走 draft → reply 工作流（默认勾选；关闭时普通文本直接作为答复） */
     val requireDraftMode: Boolean = true,
+    /** 更早对话的压缩纪要（不改变原文） */
+    val contextSummary: ContextSummary? = null,
+    /** 上下文诊断与裁剪记录 */
+    val contextMeta: ContextMeta = ContextMeta(),
 )
 
 @Serializable
@@ -220,6 +246,16 @@ data class AppSettings(
     val maxToolRounds: Int = 20,
     /** draft 模式下模型未调用 reply 时的自动重试次数（0–10，默认 3），可在 设置 → 工具调用 调整 */
     val draftReplyRetries: Int = 3,
+    /** 上下文管理：超过硬阈值时自动把更早对话摘要压缩（软阈值先瘦身旧图片与工具结果） */
+    val contextAutoCompact: Boolean = true,
+    /** 上下文管理：始终完整保留的最近轮数（2–12，默认 6） */
+    val contextKeepRecentRounds: Int = 6,
+    /** 上下文管理：软阈值（可用输入预算的比例，默认 0.75），超过后瘦身旧附件/图像/工具结果 */
+    val contextSoftRatio: Float = 0.75f,
+    /** 上下文管理：硬阈值（可用输入预算的比例，默认 0.90），超过后摘要或整轮裁剪 */
+    val contextHardRatio: Float = 0.90f,
+    /** 上下文摘要使用的模型 id（空 = 跟随当前模型；只会在当前提供商内查找） */
+    val contextSummaryModel: String = "",
 )
 
 @Serializable
@@ -363,12 +399,27 @@ data class ExportSession(
     val toolAskUser: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     val requireDraftMode: Boolean = true,
+    val contextSummary: ContextSummary? = null,
+    val contextMeta: ContextMeta = ContextMeta(),
 )
 
 @Serializable
 data class ExportBundle(
     val format: String = "ai-chat-terminal/export",
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
     val sessions: List<ExportSession> = emptyList(),
+)
+
+/** 会话搜索命中项（标题与消息内容全文检索） */
+data class SessionSearchHit(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val messageCount: Int,
+    /** 命中的消息条数 */
+    val matchCount: Int,
+    val titleMatched: Boolean = false,
+    /** 第一条命中内容附近的片段 */
+    val snippet: String = "",
 )

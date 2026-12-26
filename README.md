@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js / ask_user** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **4.3.3** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **5.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -49,7 +49,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **整轮合并展示**：同一用户消息后的所有工具循环合并为一条助手消息，只显示一个头像；整轮结束后统一显示一次 token 合计、复制、重新生成与模型名
 - **工作过程整体折叠**：搜索、思考、过程文字与全部工具卡片收进一个「工作过程」总卡片——执行中自动展开，提交答复（`reply` / 停止 / 出错）后自动折叠，并在标题显示总用时与步数；展开后内部各卡片仍各自默认折叠
 - **按执行顺序展示**：工作过程内部按 搜索卡片 → 思考过程 → 过程文字 → 工具卡片（按调用顺序）排列 → 最终答复正文始终显示在总卡片下方
-- 多会话管理、重命名、清空、删除；全局 + 会话级系统提示词
+- 多会话管理、重命名、清空、删除、**搜索对话**（顶栏放大镜：按标题与消息全文检索，不区分大小写，显示命中片段与条数，点击直达会话）；全局 + 会话级系统提示词
 - **AI 生成会话标题**：全局设置「对话」中可开关「要求 AI 生成会话标题」，开启后首次提问结束自动生成简短标题；重命名会话对话框内也可手动点击「AI 生成」
 - 导出 / 导入 JSON（含思考过程、Token、附件、搜索来源、工具调用记录与生成的图表资产）
 - 错误处理：HTTP 错误、网络错误、协议不支持等显示在消息气泡并可重试
@@ -123,6 +123,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V5.0.0 上下文管理与会话搜索**：模型窗口预算（预留输出 + 安全余量 + 软/硬阈值）；发送前分层瘦身（旧附件/图像占位、历史工具结果截断、最近 2 轮图像保留）；超硬阈值自动滚动摘要（可配摘要模型与重试降级），失败或关闭时整轮裁剪最旧轮次；无法容纳时拦截并提示；对话页「上下文与压缩」面板可查看分区用量、编辑/清空摘要、手动压缩；设置新增「上下文」卡片；`contextSummary/contextMeta` 持久化与导出兼容；会话列表新增标题与消息全文搜索
 - **V4.3.3 draft 模式可选与失败兜底**：系统提示词对话框新增会话级「要求遵从 draft 模式」复选框（默认勾选）；勾选时自动注入强引导系统提示词并下发 `draft → add_assets → reply`，未勾选时不附带草稿工作流，普通文字直接作为答复。勾选后模型未调用 `reply` 直接输出文字时，自动带校验提示重试（设置 → 工具调用可调，默认 3 次、范围 0–10），次数耗尽后把文字降级为正式答复并显示告警；导出/导入补上 `error` 字段；工作过程用时扣除 `ask_user`/对话框等待用户的时间
 - **V4.3.2 细节修复**：会话列表预览剥离 Markdown / 公式格式控制符；会话卡片长按进入多选（全选 / 批量导出 / 批量删除，返回键退出）；移除提供商页「恢复预置提供商」按钮与插件页「示例插件」入口（内置示例 zip 不再随 APK 分发）
 - **V4.3 界面精简与统一管理页**：
@@ -134,6 +135,20 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 - **V4 插件安装 API 与命名统一**：
   - 新增 `plugins` 权限与宿主 API `plugins.list` / `plugins.install`：`install` 只接受插件私有目录（`~/`，即 `filesDir/plugin-files/`）内的 zip，校验清单后弹出全局安装确认对话框（任何页面都会弹出），用户点「同意并安装」才真正安装；权限矩阵可随时关闭
   - JS 全局对象统一为 `AICT`（`AICT.registerTool` 等），旧 `Aict` 作为兼容别名继续可用；面向用户的名称与文档统一写作 AICT
+
+### 上下文管理（V5）
+- **按请求现拼 + 本地预算**：每次请求前估算 system / 工具定义 / 摘要 / 历史各分区 token（中文约 1 token/字、英文约 0.3/字符，整体 ×1.15，图片/音频/视频按档位），可用输入预算 = 模型上下文窗口 − 预留输出（`maxOutput`，至少 1024）− 安全余量（8% 或 2048 取大）；`contextWindow` 缺省按 32K，可在模型编辑中覆盖
+- **分层整理（只影响请求副本，绝不改写本地原文）**：
+  1. 摘要覆盖：已压缩的更早消息不再发送，摘要作为「此前对话纪要」追加进 system；
+  2. 始终完整保留最近 N 轮（默认 6，可配 2–12；含当前轮）；
+  3. 超过软阈值（默认 75%）→ 无损瘦身：最近 2 轮之外的历史图片/PDF/音频/视频/文本附件降级为占位文本（保留引用 id）、`view-assets` 渲染 PNG 移除并留占位标记、超出最近 N 轮的历史工具结果截断为头 70% + 尾 20%（默认 2000 字符）；最近 2 轮图像完整保留；
+  4. 超过硬阈值（默认 90%）→ 自动调用摘要模型滚动压缩更早轮次（当前模型或设置中指定的同提供商模型；按摘要模型窗口限制输入长度；失败自动降级），仍需压缩则从最旧轮次整轮裁剪（保留至少当前轮），最后兜底强制截断当前轮工具结果；
+  5. 若系统提示词 + 工具定义或当前消息本身超过可用输入预算 → 拦截请求并在消息中给出可操作提示（精简提示词/关闭工具/缩短内容/换更大窗口模型），不再发出注定 400 的请求
+- **轮次/配对安全**：按用户消息切分轮次、只在轮边界裁剪与摘要，不拆开工具调用与结果；`draft` 重试的临时校验消息与强制搜索注入不落盘、不参与摘要
+- **诊断与控制**：对话页菜单「上下文与压缩」打开面板：预算条与分区 token（系统/工具/摘要/历史）、模型窗口、软/硬阈值、上次实际输入（API usage 校准）、上次瘦身/裁剪/摘要失败提示；查看/编辑/清空摘要；「立即压缩上下文」（保留最近 N 轮，压缩更早且未摘要的消息）
+- **设置 → 上下文**：自动压缩开关、保留最近轮数（2–12）、软阈值（30–95%）、硬阈值（35–99%）、摘要模型（留空跟随当前模型）
+- **持久化与导出**：`ChatSession.contextSummary`（覆盖到消息 id / 条数、纪要文本、token、模型、时间）与 `contextMeta`（最近估算/真实输入 token、压缩次数、被裁剪消息 id）；导出格式升级 version 2 并完整往返，旧版本导出/会话兼容（无摘要 = 完整历史）
+- **未包含（后续阶段）**：`recall_context` 检索式回看、`onContextBuild` 插件观察钩子（规划见 `docs/CONTEXT_MANAGEMENT_PLAN.md`）
 
 ### 界面
 - **Material You**：动态取色（Android 12+）、亮 / 暗 / 跟随系统；行高针对中文阅读放宽
@@ -160,7 +175,8 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
 5. 「设置」：
    - 外观：主题模式、动态取色、自定义主题色
    - 对话：全局系统提示词、要求 AI 生成会话标题
-   - 工具调用：最大工具调用轮次（1–100，默认 20）
+   - 工具调用：最大工具调用轮次（1–100，默认 20）、draft 模式未回复重试次数（0–10，默认 3）
+   - 上下文：自动压缩、保留最近轮数（2–12）、软/硬阈值、摘要模型（对话页菜单「上下文与压缩」可查看用量与手动压缩）
    - 联网搜索：在「提供商 → 搜索」管理、添加搜索服务与 API Key（搜索模式在各会话输入栏）
    - 关于：点击进入子页面查看说明
 
@@ -173,7 +189,8 @@ AIChatTerminal/
 ├── app/src/main/java/com/aichat/terminal/
 │   ├── MainActivity.kt          入口 + 根路由 + 底部导航
 │   ├── AppViewModel.kt          应用状态、会话、生成与工具循环、工具执行、导出导入
-│   ├── data/                    Models、Presets、SecretStore（Keystore）、Repository（JSON 存储/导出导入）
+│   ├── context/ContextEngine.kt  上下文 token 估算、窗口预算、轮次切分、瘦身/摘要/裁剪规划（纯计算）
+│   ├── data/                    Models、Presets、SecretStore（Keystore）、Repository（JSON 存储/导出导入/会话搜索）
 │   ├── net/ApiClient.kt         三协议请求构建 + SSE 流解析 + 工具调用解析 + 模型列表
 │   ├── net/SearchClient.kt      DeepSeek 搜索 / Tavily
 │   ├── tools/SvgRenderer.kt     AndroidSVG 校验 / 渲染 PNG
@@ -186,7 +203,7 @@ AIChatTerminal/
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
 ├── docs/PLUGINS.md              插件开发文档
 ├── docs/CONTEXT_MANAGEMENT_PLAN.md  上下文管理规划（预算 / 瘦身 / 摘要 / 路线）
-├── app/src/test/                88 个测试
+├── app/src/test/                104 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -206,7 +223,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（88 个）
+### 测试（104 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -215,7 +232,10 @@ AIChatTerminal/
 | `ToolingTest` | 5 | 工具列表随搜索模式 / 模型视觉能力 / 用户开关变化（含 `run_js` 与草稿工作流工具）；**三种调用方式下的工具下发、SDK 工具集合与提示词**；素材编号格式；图表 SVG（5 种类型 + 校验失败）；流程图 SVG（TD / LR、形状、错误引用校验） |
 | `JsRunnerTest` | 12 | Rhino 执行器：算术 / 数组 / 对象 / BigInt、最后一个表达式返回、语法与运行时错误行号、死循环超时、Java 类访问被沙箱拦截、输出截断、空代码/超长代码；aict SDK 桥参数与返回值一致性、错误抛出/捕获、非白名单工具拒绝 |
 | `SearchClientTest` | 6 | 搜索端点归一化；DeepSeek / Tavily 请求体与结果解析；本地 HTTP 往返；错误信息；上下文块生成 |
-| `RepositoryTest`（Robolectric） | 2 | 导出 / 导入往返（附件、usage、思考过程、工具记录）、ID 冲突、非法输入；会话元数据（空会话过滤、Markdown 预览纯文本化） |
+| `RepositoryTest`（Robolectric） | 3 | 导出 / 导入往返（附件、usage、思考过程、error、上下文摘要与诊断、格式版本 2）、ID 冲突、非法输入；会话元数据（空会话过滤、Markdown 预览纯文本化）；**会话搜索**（标题/正文/过程文字/工具素材、大小写不敏感、片段、按更新时间排序） |
+| `ContextEngineTest` | 10 | 上下文引擎纯计算：文本/附件/图片/工具估算；预算与软硬阈值（默认 32K、自定义窗口、`maxOutput` 预留、比例配置）；轮次切分与摘要覆盖边界对齐/id 回退；瘦身规则（最近 2 轮图像保留、6 轮外附件降级与工具结果截断、占位与省略标记）；超硬阈值触发摘要、摘要覆盖后历史替换与 system 纪要；关闭自动压缩整轮裁剪与 `allowDrop` 降级；系统提示超预算拦截；当前轮强制截断；摘要输入渲染/提示词/清理 |
+| `ContextManagementTest`（Robolectric） | 3 | 端到端：手动压缩 8 轮会话（调用摘要模型、摘要落盘且原文保留、后续请求只发摘要+最近 2 轮、编辑/清空摘要后恢复完整历史）；小窗口 8 轮长会话自动压缩（1 次摘要 + 1 次聊天，注入摘要、覆盖前 7 轮、真实/估算 token 写回、摘要落盘）；关闭自动压缩时只发 1 次聊天、整轮裁剪最旧轮次并记录丢弃消息 id |
+| `ContextUiTest`（Robolectric + Compose UI） | 2 | 会话列表放大镜搜索（输入关键词 → 命中说明 → 点击结果打开会话）；对话页菜单「上下文与压缩」面板（预算与分区、自动压缩、摘要区、可压缩条数） |
 | `MarkdownRenderTest`（Robolectric + Compose UI） | 2 | Markdown 表格 / 引用 / 行内公式 / 块级公式渲染（不显示原始管道符与定界符）；生成的图表 / 流程图 / 自定义 SVG 经 AndroidSVG 渲染为位图与 PNG base64 |
 | `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话（`draft → reply`）→ 思考过程折叠 → 长按编辑并创建分支 |
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 提供商 → 搜索中配置搜索端点 → 切回模型填 DeepSeek → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |

@@ -137,6 +137,78 @@ class Repository(context: Context) {
         )
     }
 
+    /**
+     * 会话搜索：在标题与消息文本（含助手过程文字、工具结果、工具素材标题）中查找关键词，不区分大小写。
+     * 命中结果按最近更新排序，附带第一处命中附近的片段。
+     */
+    fun searchSessions(query: String, limit: Int = 80): List<SessionSearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val lower = q.lowercase()
+        val out = ArrayList<SessionSearchHit>()
+        for (session in listSessions()) {
+            if (session.messages.isEmpty()) continue
+            val titleHit = session.title.lowercase().contains(lower)
+            var matchCount = 0
+            var snippet = ""
+            for (m in session.messages) {
+                val text = searchableText(m)
+                if (text.isEmpty()) continue
+                val at = text.lowercase().indexOf(lower)
+                if (at >= 0) {
+                    matchCount++
+                    if (snippet.isEmpty()) snippet = makeSnippet(text, at, q.length)
+                }
+            }
+            if (!titleHit && matchCount == 0) continue
+            if (snippet.isEmpty()) {
+                val last = session.messages.lastOrNull()
+                snippet = last?.let { plainTextPreview(searchableText(it).ifBlank { it.content }) }.orEmpty().take(90)
+            }
+            out.add(
+                SessionSearchHit(
+                    id = session.id,
+                    title = session.title,
+                    updatedAt = session.updatedAt,
+                    messageCount = session.messages.size,
+                    matchCount = matchCount,
+                    titleMatched = titleHit,
+                    snippet = snippet,
+                ),
+            )
+        }
+        return out.sortedByDescending { it.updatedAt }.take(limit)
+    }
+
+    private fun searchableText(m: ChatMessage): String = buildString {
+        if (m.content.isNotBlank()) append(m.content)
+        if (m.processText.isNotBlank()) {
+            if (isNotEmpty()) append('\n')
+            append(m.processText)
+        }
+        for (r in m.toolRuns) {
+            val parts = listOfNotNull(
+                r.resultText.takeIf { it.isNotBlank() },
+                r.asset?.title?.takeIf { it.isNotBlank() },
+                r.error?.takeIf { it.isNotBlank() },
+            )
+            if (parts.isNotEmpty()) {
+                if (isNotEmpty()) append('\n')
+                append(parts.joinToString(" "))
+            }
+        }
+    }
+
+    private fun makeSnippet(text: String, matchIndex: Int, matchLen: Int): String {
+        val flat = text.replace(Regex("\\s+"), " ")
+        // 在压平后的文本里重新定位（位置可能因折叠空白移动，退化为前 60 字符）
+        val approx = matchIndex.coerceAtMost(flat.length)
+        val start = (approx - 36).coerceAtLeast(0)
+        val end = (approx + matchLen + 54).coerceAtMost(flat.length)
+        val body = flat.substring(start, end).trim()
+        return (if (start > 0) "…" else "") + body + (if (end < flat.length) "…" else "")
+    }
+
     fun deleteSession(id: String) {
         runCatching {
             val f = File(sessionsDir, "$id.json")
@@ -170,6 +242,8 @@ class Repository(context: Context) {
                     toolAskUser = s.toolAskUser,
                     toolCallMode = s.toolCallMode,
                     requireDraftMode = s.requireDraftMode,
+                    contextSummary = s.contextSummary,
+                    contextMeta = s.contextMeta,
                     messages = s.messages.map { m ->
                         ExportMessage(
                             id = m.id,
@@ -265,6 +339,8 @@ class Repository(context: Context) {
             toolAskUser = e.toolAskUser,
             toolCallMode = e.toolCallMode,
             requireDraftMode = e.requireDraftMode,
+            contextSummary = e.contextSummary,
+            contextMeta = e.contextMeta,
         )
         saveSession(s)
         return s

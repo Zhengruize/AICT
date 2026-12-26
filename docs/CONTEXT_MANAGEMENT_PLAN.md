@@ -1,6 +1,8 @@
 # AICT 上下文管理规划
 
-> 状态：规划稿（尚未实现） · 适用版本：4.3.3 起 · 目标：在不丢关键信息的前提下，把每轮请求控制在模型上下文窗口内，并降低 token 成本与延迟。
+> 状态：**阶段 1、2 与第 7 节用户控制已在 V5.0.0 实现**（阶段 3 的 `recall_context` / 前缀缓存优化、阶段 4 的 `onContextBuild` 钩子尚未实现） · 适用版本：V5.0.0 · 目标：在不丢关键信息的前提下，把每轮请求控制在模型上下文窗口内，并降低 token 成本与延迟。
+>
+> 实现位置：`context/ContextEngine.kt`（估算、预算、轮次、瘦身、摘要输入、规划）、`AppViewModel.kt`（`buildRequestContext` / `generateContextSummary` / `compactContext` / `contextReport` / `updateContextSummary`）、`ui/components/ContextDialog.kt`（诊断与手动压缩面板）、`ui/screens/SettingsScreen.kt`（设置 → 上下文）。摘要以 Markdown 要点文本保存（不强制 JSON 解析），覆盖范围以消息 id + 条数记录并对齐轮次边界；旧版会话/导出兼容（无摘要即完整历史）。阶段 4 中「自定义协议先经宿主预算/瘦身」已随统一历史准备流程自然达成。
 
 ## 1. 现状基线
 
