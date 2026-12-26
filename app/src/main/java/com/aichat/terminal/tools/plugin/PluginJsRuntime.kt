@@ -305,6 +305,8 @@ var AICT = (function () {
   var actions = {};
   var themes = {};
   var categories = {};
+  var channels = {};
+  var ipcChain = [];
 
   function post(method, obj) {
     return String(__aict_host(method, JSON.stringify(obj === undefined ? {} : obj)));
@@ -347,11 +349,26 @@ var AICT = (function () {
     if (!def || !def.id) { throw new Error("AICT.registerProvider 需要 id"); }
     if (__AICT_MODE === "describe") { post("registerProvider", def); }
   }
+  var HOST_HOOK_NAMES = {
+    beforeRequest: true, beforeTool: true, afterTool: true, generateTitle: true,
+    onUserMessage: true, onReply: true, onSessionCreate: true, onSessionDelete: true,
+    onContextBuild: true, onError: true
+  };
   function registerHook(name, fn) {
     name = String(name);
     if (typeof fn !== "function") { throw new Error("AICT.registerHook(" + name + ") 需要函数"); }
-    if (__AICT_MODE === "describe") { post("registerHook", { name: name }); }
+    if (__AICT_MODE === "describe") {
+      post("registerHook", { name: name });
+      if (name.slice(0, 2) !== "on" && !HOST_HOOK_NAMES[name]) { post("registerIpcEvent", { name: name }); }
+    }
     hooks[name] = fn;
+  }
+  function expose(name, fn) {
+    name = String(name || "").trim();
+    if (!name || !/^[A-Za-z0-9._-]{1,64}$/.test(name)) { throw new Error("AICT.expose 需要合法的通道名（1–64 位字母/数字/._-）"); }
+    if (typeof fn !== "function") { throw new Error("AICT.expose(" + name + ") 需要函数"); }
+    if (__AICT_MODE === "describe") { post("registerIpcChannel", { name: name }); }
+    channels[name] = fn;
   }
   function registerPanelHandler(panelId, fn) {
     if (typeof fn !== "function") { throw new Error("AICT.registerPanelHandler 需要函数"); }
@@ -426,6 +443,10 @@ var AICT = (function () {
     categories[id] = def;
   }
 
+  function useChain(obj) {
+    ipcChain = (obj && obj._chain && typeof obj._chain === "object") ? obj._chain : [];
+  }
+
   function makeCtx() {
     var cfg = JSON.parse(String(__aict_host("getConfig", "{}")));
     var api = {};
@@ -478,6 +499,12 @@ var AICT = (function () {
       list: function () { return host("tools.list", {}); },
       call: function (name, args) { return host("tools.call", { name: String(name), arguments: args || {} }); }
     };
+    api.emit = function (event, payload) {
+      return host("ipc.emit", { event: String(event), payload: payload === undefined || payload === null ? {} : payload, _chain: ipcChain });
+    };
+    api.callPlugin = function (pluginId, channel, args) {
+      return host("plugins.call", { pluginId: String(pluginId), channel: String(channel), args: args === undefined || args === null ? {} : args, _chain: ipcChain });
+    };
     api.files = {
       read: function (path) { return host("files.read", { path: String(path) }); },
       write: function (path, content) { return host("files.write", { path: String(path), content: String(content) }); },
@@ -515,6 +542,7 @@ var AICT = (function () {
     registerAction: registerAction,
     registerTheme: registerTheme,
     registerCategory: registerCategory,
+    expose: expose,
     host: host,
     app: { info: function () { return host("app.info", {}); } },
     settings: { get: function () { return host("settings.get", {}); }, update: function (p) { return host("settings.update", p || {}); } },
@@ -534,11 +562,13 @@ var AICT = (function () {
     },
     __makeCtx: makeCtx,
     __runTool: function (id, args) {
+      useChain(args);
       var t = tools[String(id)];
       if (!t || typeof t.run !== "function") { throw new Error("插件没有实现工具：" + id); }
       return stringify(t.run(args || {}, makeCtx()));
     },
     __runHook: function (name, ctx) {
+      useChain(ctx);
       var fn = hooks[String(name)];
       if (typeof fn !== "function") { return "null"; }
       var full = makeCtx();
@@ -595,6 +625,16 @@ var AICT = (function () {
       var out = fn(String(entryId), full);
       if (out === undefined || out === null) { return ""; }
       return stringify(out);
+    },
+    __runIpc: function (channel, ctx) {
+      useChain(ctx);
+      var fn = channels[String(channel)];
+      if (typeof fn !== "function") { throw new Error("插件没有导出通信通道：" + channel); }
+      var full = makeCtx();
+      for (var k in ctx) {
+        if (Object.prototype.hasOwnProperty.call(ctx, k)) { full[k] = ctx[k]; }
+      }
+      return stringify(fn(ctx.args === undefined || ctx.args === null ? {} : ctx.args, full));
     }
   };
 })();
@@ -620,6 +660,8 @@ var Aict = AICT;
       res = AICT.__runAction(p.id, p.ctx || {});
     } else if (__AICT_MODE === "category") {
       res = AICT.__runCategory(p.categoryId, p.entryId, p.data || {});
+    } else if (__AICT_MODE === "ipc") {
+      res = AICT.__runIpc(p.channel, p.ctx || {});
     } else {
       throw new Error("未知调用模式：" + __AICT_MODE);
     }

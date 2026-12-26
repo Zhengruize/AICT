@@ -19,9 +19,11 @@ public interface AictDexPlugin {
     /**
      * 调用插件注册的能力。
      *
-     * @param type        {@code "tool"}、{@code "hook"} 或 {@code "panel"}
-     * @param id          tool/preset 的 id；hook 名称；panel 时为 {@code panelId + "/" + action}
-     * @param payloadJson JSON 字符串：tool 为参数对象，hook 为上下文对象，panel 为面板数据
+     * @param type        {@code "tool"}、{@code "hook"}、{@code "panel"}、{@code "protocol"}、
+     *                    {@code "action"}、{@code "category"} 或 {@code "ipc"}（V6 插件间通信通道）
+     * @param id          tool/preset 的 id；hook 名称；panel 时为 {@code panelId + "/" + action}；
+     *                    ipc 时为通道名
+     * @param payloadJson JSON 字符串：tool/IPC 为参数对象，hook 为上下文对象，panel 为面板数据
      * @return 结果文本（tool）或 JSON 字符串（hook/panel）；无返回值时返回 null
      * @throws Exception 执行失败时抛出，宿主会将其转换为工具错误
      */

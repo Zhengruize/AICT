@@ -323,6 +323,17 @@ fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Un
                 if (m.dependencies.isNotEmpty()) {
                     Text("依赖插件：${m.dependencies.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (m.provides.isNotEmpty() || m.consumes.events.isNotEmpty() || m.consumes.calls.isNotEmpty()) {
+                    Text(
+                        buildString {
+                            if (m.provides.isNotEmpty()) append("导出通道：${m.provides.joinToString("、")}\n")
+                            if (m.consumes.events.isNotEmpty()) append("可订阅事件：${m.consumes.events.joinToString("、")}\n")
+                            if (m.consumes.calls.isNotEmpty()) append("可调用目标：${m.consumes.calls.joinToString("、")}")
+                        }.trimEnd(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (m.description.isNotBlank()) {
                     Text(m.description, style = MaterialTheme.typography.bodySmall)
                 }
@@ -634,6 +645,31 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                 PluginSectionCard("工作流钩子") {
                     info.hooks.forEach { h ->
                         Text("${h.name} — ${h.description}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            if (m.provides.isNotEmpty() || m.consumes.events.isNotEmpty() || m.consumes.calls.isNotEmpty() ||
+                info.ipcChannels.isNotEmpty() || info.ipcEvents.isNotEmpty()
+            ) {
+                PluginSectionCard("插件间通信") {
+                    if (m.provides.isNotEmpty()) {
+                        Text("清单导出：${m.provides.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (m.consumes.events.isNotEmpty()) {
+                        Text("可订阅事件：${m.consumes.events.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (m.consumes.calls.isNotEmpty()) {
+                        Text("可调用目标：${m.consumes.calls.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (info.ipcChannels.isNotEmpty()) {
+                        Text("已注册通道：${info.ipcChannels.joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (info.ipcEvents.isNotEmpty()) {
+                        Text("已注册订阅：${info.ipcEvents.joinToString("、")}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!info.permissionGranted("ipc")) {
+                        Text("插件间通信权限未授予，可在下方逐项开关中开启。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -1057,9 +1093,10 @@ private fun PluginPermissionMatrixCard(vm: AppViewModel, info: PluginInfo) {
             Text("功能开关", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             val anyFeature = info.tools.isNotEmpty() || info.hooks.isNotEmpty() || info.manifest.panels.isNotEmpty() ||
                 info.providers.isNotEmpty() || info.protocols.isNotEmpty() || info.actions.isNotEmpty() ||
-                info.themes.isNotEmpty() || info.categories.isNotEmpty()
+                info.themes.isNotEmpty() || info.categories.isNotEmpty() || info.ipcChannels.isNotEmpty() ||
+                info.ipcEvents.isNotEmpty()
             if (!anyFeature) {
-                Text("该插件没有注册可单独开关的工具/钩子/面板/提供商/协议/动作/主题/分类。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("该插件没有注册可单独开关的工具/钩子/面板/提供商/协议/动作/主题/分类/通信通道。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (info.tools.isNotEmpty()) {
                 FeatureChipGroup(vm, info, "tool", "工具", info.tools.map { it.id to it.title })
@@ -1085,6 +1122,12 @@ private fun PluginPermissionMatrixCard(vm: AppViewModel, info: PluginInfo) {
             }
             if (info.categories.isNotEmpty()) {
                 FeatureChipGroup(vm, info, "category", "提供商页分类", info.categories.map { it.id to it.title })
+            }
+            if (info.ipcEvents.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "ipcEvent", "订阅事件（插件间通信）", info.ipcEvents.map { it to it })
+            }
+            if (info.ipcChannels.isNotEmpty()) {
+                FeatureChipGroup(vm, info, "ipcChannel", "导出通道（插件间通信）", info.ipcChannels.map { it to it })
             }
         }
     }

@@ -38,6 +38,8 @@ internal data class RuntimeDiscovery(
     val actions: List<PluginActionPreset> = emptyList(),
     val themes: List<PluginThemePreset> = emptyList(),
     val categories: List<PluginCategoryPreset> = emptyList(),
+    val ipcChannels: List<String> = emptyList(),
+    val ipcEvents: List<String> = emptyList(),
 )
 
 /** 运行期与宿主交互的能力集合（网络白名单、配置、私有存储、日志/提示、注册收集）。 */
@@ -64,6 +66,8 @@ internal interface PluginRuntime {
     fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String>
     fun invokeAction(actionId: String, ctxJson: String): Result<String>
     fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String>
+    /** 插件间通信：调用本插件导出的具名通道；ctxJson 含 {channel, args, from, sessionId, timestamp}。 */
+    fun invokeIpcChannel(channel: String, ctxJson: String): Result<String>
     fun close()
 }
 
@@ -82,6 +86,8 @@ internal class DiscoveryCollector {
     val actions = LinkedHashMap<String, PluginActionPreset>()
     val themes = LinkedHashMap<String, PluginThemePreset>()
     val categories = LinkedHashMap<String, PluginCategoryPreset>()
+    val ipcChannels = LinkedHashSet<String>()
+    val ipcEvents = LinkedHashSet<String>()
 
     fun registerTool(metaJson: String) {
         val obj = runCatching { runtimeJson.parseToJsonElement(metaJson).jsonObject }.getOrNull() ?: return
@@ -127,6 +133,16 @@ internal class DiscoveryCollector {
     fun registerHook(name: String) {
         val n = name.trim()
         if (n.isNotEmpty()) hooks.add(n)
+    }
+
+    fun registerIpcChannel(name: String) {
+        val n = name.trim()
+        if (n.isNotEmpty()) ipcChannels.add(n)
+    }
+
+    fun registerIpcEvent(name: String) {
+        val n = name.trim()
+        if (n.isNotEmpty()) ipcEvents.add(n)
     }
 
     fun registerProtocol(metaJson: String) {
@@ -216,6 +232,8 @@ internal fun DiscoveryCollector.toRuntimeDiscovery(): RuntimeDiscovery = Runtime
     actions = actions.values.toList(),
     themes = themes.values.toList(),
     categories = categories.values.toList(),
+    ipcChannels = ipcChannels.toList(),
+    ipcEvents = ipcEvents.toList(),
 )
 
 /**
@@ -266,6 +284,16 @@ internal class PluginJsRuntimeInstance(
             }
             "registerCategory" -> {
                 describeCollector?.registerCategory(argsJson)
+                "ok"
+            }
+            "registerIpcChannel" -> {
+                val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
+                describeCollector?.registerIpcChannel(name)
+                "ok"
+            }
+            "registerIpcEvent" -> {
+                val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
+                describeCollector?.registerIpcEvent(name)
                 "ok"
             }
             "getConfig" -> host.configJson()
@@ -414,6 +442,15 @@ internal class PluginJsRuntimeInstance(
         return invoke("category", payload, timeoutMs = 60_000L)
     }
 
+    override fun invokeIpcChannel(channel: String, ctxJson: String): Result<String> {
+        val ctxEl = runCatching { runtimeJson.parseToJsonElement(ctxJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("channel", channel)
+            put("ctx", ctxEl)
+        }.toString()
+        return invoke("ipc", payload, timeoutMs = 25_000L)
+    }
+
     override fun close() {
         val old = synchronized(lifecycle) {
             engine.also { engine = null }
@@ -463,6 +500,21 @@ internal class PluginDexRuntimeInstance(
         override fun registerAction(metaJson: String) = collector.registerAction(metaJson)
         override fun registerTheme(metaJson: String) = collector.registerTheme(metaJson)
         override fun registerCategory(metaJson: String) = collector.registerCategory(metaJson)
+        override fun registerIpcChannel(name: String) = collector.registerIpcChannel(name)
+        override fun registerIpcEvent(name: String) = collector.registerIpcEvent(name)
+        override fun emit(event: String, payloadJson: String): String =
+            host.hostCall("ipc.emit", buildJsonObject {
+                put("event", event)
+                put("payload", runCatching { runtimeJson.parseToJsonElement(payloadJson.ifBlank { "{}" }) }
+                    .getOrDefault(JsonObject(emptyMap())))
+            }.toString())
+        override fun callPlugin(pluginId: String, channel: String, argsJson: String): String =
+            host.hostCall("plugins.call", buildJsonObject {
+                put("pluginId", pluginId)
+                put("channel", channel)
+                put("args", runCatching { runtimeJson.parseToJsonElement(argsJson.ifBlank { "{}" }) }
+                    .getOrDefault(JsonObject(emptyMap())))
+            }.toString())
     }
 
     private fun ensureRegistered(ws: WorkerState): Pair<AictDexPlugin, DiscoveryCollector> {
@@ -564,6 +616,11 @@ internal class PluginDexRuntimeInstance(
     override fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String> =
         withWorker(60_000L) { plugin, _ ->
             plugin.onInvoke("category", "$categoryId/$entryId", dataJson.ifBlank { "{}" }) ?: ""
+        }
+
+    override fun invokeIpcChannel(channel: String, ctxJson: String): Result<String> =
+        withWorker(25_000L) { plugin, _ ->
+            plugin.onInvoke("ipc", channel, ctxJson.ifBlank { "{}" }) ?: ""
         }
 
     override fun close() {

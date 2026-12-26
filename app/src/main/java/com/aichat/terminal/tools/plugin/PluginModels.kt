@@ -30,6 +30,17 @@ data class PluginManifest(
     val minHostVersion: String = "",
     /** 依赖的其他插件：`插件id` 或 `插件id>=1.2.0`；安装与加载时校验 */
     val dependencies: List<String> = emptyList(),
+    /** 插件间通信：本插件导出的具名通道白名单（AICT.expose 的通道必须在此列出） */
+    val provides: List<String> = emptyList(),
+    /** 插件间通信：本插件允许订阅的自定义事件与允许调用的目标通道 */
+    val consumes: PluginIpcConsumes = PluginIpcConsumes(),
+)
+
+/** 插件间通信的订阅/调用白名单（为空表示不允许；星号表示不限；调用支持「目标插件id + 斜杠 + 星号」）。 */
+@Serializable
+data class PluginIpcConsumes(
+    val events: List<String> = emptyList(),
+    val calls: List<String> = emptyList(),
 )
 
 @Serializable
@@ -63,6 +74,10 @@ data class PluginGrants(
     val disabledActions: List<String> = emptyList(),
     val disabledThemes: List<String> = emptyList(),
     val disabledCategories: List<String> = emptyList(),
+    /** 插件间通信：被关闭的订阅事件名（ipcEvent） */
+    val disabledIpcEvents: List<String> = emptyList(),
+    /** 插件间通信：被关闭的导出通道名（ipcChannel） */
+    val disabledIpcChannels: List<String> = emptyList(),
 )
 
 @Serializable
@@ -196,6 +211,10 @@ data class PluginInfo(
     val actions: List<PluginActionPreset> = emptyList(),
     val themes: List<PluginThemePreset> = emptyList(),
     val categories: List<PluginCategoryPreset> = emptyList(),
+    /** 插件间通信：describe 阶段登记且通过 provides 校验的导出通道名 */
+    val ipcChannels: List<String> = emptyList(),
+    /** 插件间通信：describe 阶段登记的自定义事件订阅名（不含宿主保留 on* 事件） */
+    val ipcEvents: List<String> = emptyList(),
     val error: String? = null,
     val logs: List<String> = emptyList(),
 ) {
@@ -205,7 +224,7 @@ data class PluginInfo(
 /** 权限矩阵中的全部权限 key（顺序即界面顺序）。 */
 val PLUGIN_PERMISSION_KEYS: List<String> = listOf(
     "network", "filesystem", "java", "tools", "providers", "hooks",
-    "sessions", "settings", "search", "ui", "storage", "core", "plugins", "dex",
+    "sessions", "settings", "search", "ui", "storage", "core", "plugins", "ipc", "dex",
 )
 
 fun pluginPermissionTitle(key: String): String = when (key) {
@@ -222,6 +241,7 @@ fun pluginPermissionTitle(key: String): String = when (key) {
     "storage" -> "插件私有存储"
     "core" -> "核心功能覆盖"
     "plugins" -> "插件管理"
+    "ipc" -> "插件间通信"
     "dex" -> "DEX 原生代码"
     else -> key
 }
@@ -240,6 +260,7 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     "storage" -> "读写插件私有键值存储（ctx.storage）"
     "core" -> "覆盖核心行为（标题生成、Markdown 文本钩子等）"
     "plugins" -> "列出已安装插件、暂存并通过安装确认对话框导入新的插件 zip（安装仍需用户点确认）"
+    "ipc" -> "通过 ctx.emit 广播事件、AICT.on 订阅其它插件事件、AICT.expose 导出通道、ctx.callPlugin 调用其它插件的具名通道"
     "dex" -> "加载并运行 DEX 原生代码（关闭后 DEX 插件停用）"
     else -> key
 }
@@ -298,6 +319,7 @@ fun pluginPermissionLabel(raw: String): String {
         "search" -> "管理搜索服务$suffix"
         "core" -> "覆盖核心行为$suffix"
         "plugins" -> "管理插件：列出已安装插件并请求安装新插件（会弹出确认框）$suffix"
+        "ipc" -> "与其它插件通信：广播/订阅事件、导出通道与点对点调用$suffix"
         "filesystem", "files" -> "读写文件$suffix"
         "java" -> "直接访问 Java / Android 类与宿主对象（极高风险）$suffix"
         "*" -> "请求全部权限（网络、文件、Java、界面、会话、设置、核心扩展等）$suffix"
@@ -329,6 +351,7 @@ fun PluginManifest.defaultPermissionGranted(key: String): Boolean {
         "ui" -> "ui" in declared || panels.isNotEmpty()
         "core" -> "core" in declared
         "plugins" -> "plugins" in declared
+        "ipc" -> "ipc" in declared
         "dex" -> runtime.trim().lowercase() == "dex"
         else -> k in declared
     }
@@ -351,6 +374,8 @@ fun PluginInfo.featureEnabled(kind: String, id: String): Boolean {
         "action" -> grants.disabledActions
         "theme" -> grants.disabledThemes
         "category" -> grants.disabledCategories
+        "ipcEvent" -> grants.disabledIpcEvents
+        "ipcChannel" -> grants.disabledIpcChannels
         else -> emptyList()
     }
     return id !in disabled

@@ -247,7 +247,8 @@ class ContextManagementTest {
         assertTrue(vm.send("新问题", emptyList()))
         waitUntil(20_000) {
             vm.state.value.streamingSessionId == null &&
-                vm.state.value.session?.messages?.lastOrNull()?.content == "回答完毕"
+                vm.state.value.session?.messages?.lastOrNull()?.content == "回答完毕" &&
+                vm.state.value.session?.contextMeta?.lastInputTokens == 10
         }
         assertEquals("1 次摘要请求 + 1 次聊天请求", 2, bodies.size)
         assertTrue("应先调用摘要模型", isSummaryRequest(bodies[0]))
@@ -269,6 +270,8 @@ class ContextManagementTest {
         assertEquals("真实输入 token 应写回；last usage=${cur.messages.lastOrNull()?.usage}", 10, cur.contextMeta.lastInputTokens)
         assertTrue("估算 token 应写回", cur.contextMeta.lastEstimateTokens > 0)
         assertTrue("未发生硬丢弃", cur.contextMeta.droppedMessageIds.isEmpty())
+        // 磁盘落盘可能稍晚于内存 state，等待写回完成
+        waitUntil(10_000) { repo.loadSession(session.id)?.contextMeta?.lastInputTokens == 10 }
         val disk = repo.loadSession(session.id)!!
         assertTrue(disk.contextSummary?.text?.contains("AUTO_SUMMARY") == true)
         assertEquals(10, disk.contextMeta.lastInputTokens)

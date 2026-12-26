@@ -75,4 +75,30 @@ public interface DexPluginHost {
      */
     default void registerCategory(String metaJson) {
     }
+
+    // ---------------- V6 插件间通信接口（默认实现保证旧插件二进制兼容） ----------------
+
+    /**
+     * 声明导出的插件间通信通道名（须与 plugin.json 的 provides 一致）。
+     * 宿主随后会以 onInvoke("ipc", channel, payloadJson) 调用该通道。
+     */
+    default void registerIpcChannel(String name) {
+    }
+
+    /**
+     * 声明订阅的自定义插件间通信事件名（宿主保留 on* 事件无需此声明）。
+     * 宿主随后会以 onInvoke("hook", event, payloadJson) 投递该事件。
+     */
+    default void registerIpcEvent(String name) {
+    }
+
+    /** 广播自定义事件给订阅的其它插件（返回 {"ok":true,...} 信封）。 */
+    default String emit(String event, String payloadJson) {
+        return "{\"ok\":false,\"error\":\"emit 不可用\"}";
+    }
+
+    /** 点对点调用目标插件导出的具名通道（返回 {"ok":true,"result":...} 信封）。 */
+    default String callPlugin(String pluginId, String channel, String argsJson) {
+        return "{\"ok\":false,\"error\":\"callPlugin 不可用\"}";
+    }
 }

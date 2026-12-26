@@ -52,11 +52,17 @@ class PluginManager(private val context: Context) {
         const val MAX_FILE_BYTES = 16 * 1024 * 1024
         const val MAX_HTTP_RESPONSE_CHARS = 400_000
         const val MAX_LOG_LINES = 80
+        /** 插件间通信：单次消息（payload/args/result）最大字符数 */
+        const val MAX_IPC_PAYLOAD_CHARS = 64 * 1024
+        /** 插件间通信：事件队列最大待投递条数 */
+        const val MAX_IPC_EVENT_QUEUE = 512
+        /** 插件间通信：调用链最大深度 */
+        const val MAX_IPC_CALL_DEPTH = 8
 
         val TOOL_PREFIX = "plugin_"
 
         /** 宿主版本（与 app/build.gradle.kts 的 versionName 同步；用于插件 minHostVersion 校验） */
-        const val HOST_VERSION = "5.1.1"
+        const val HOST_VERSION = "6.0.0"
 
         /** 插件 id / 工具 id 等转成模型函数名安全字符。 */
         fun sanitizeName(raw: String): String = raw.replace(Regex("[^A-Za-z0-9]"), "_")
@@ -94,6 +100,11 @@ class PluginManager(private val context: Context) {
     private val runtimes = LinkedHashMap<String, PluginRuntime>()
     private val logs = HashMap<String, ArrayDeque<String>>()
     private val toolRoutes = HashMap<String, Pair<String, String>>()
+    /** 插件间通信事件的有序投递队列（与宿主观察事件分离，但不持有主锁） */
+    private val ipcEventExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aict-plugin-ipc-events").apply { isDaemon = true }
+    }
+    private val ipcEventPending = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile
     private var pluginToolListCache: List<PluginToolInfo> = emptyList()
     private var loaded = false
@@ -314,6 +325,9 @@ class PluginManager(private val context: Context) {
             )
         }
         val hooks = d.hooks.map { PluginHookInfo(it, hookDescription(it)) }
+        // 导出通道须在清单 provides 中列出；订阅事件须在 consumes.events 中声明（* 或 on* 除外）
+        val validChannels = d.ipcChannels.filter { it in manifest.provides }
+        val validEvents = d.ipcEvents.filter { ipcConsumesAllows(manifest.consumes.events, it) }
         return PluginInfo(
             manifest = manifest,
             enabled = true,
@@ -328,6 +342,8 @@ class PluginManager(private val context: Context) {
             actions = d.actions,
             themes = d.themes,
             categories = d.categories,
+            ipcChannels = validChannels,
+            ipcEvents = validEvents,
             logs = logsSnapshot(id),
         )
     }
@@ -367,8 +383,12 @@ class PluginManager(private val context: Context) {
         "onSessionDelete" -> "事件：删除会话后触发"
         "onContextBuild" -> "事件：每次请求的上下文预算/瘦身/裁剪/摘要规划完成后触发（只读观察）"
         "onError" -> "事件：模型请求失败、工具失败、上下文拦截、协议或 draft 工作流出错时触发（只读观察）"
-        else -> "自定义事件/钩子（可通过 AICT.registerHook 监听）"
+        else -> "自定义事件/钩子（可通过 AICT.registerHook 监听；V6 跨插件事件需 ipc 权限与 consumes.events 声明）"
     }
+
+    /** 白名单匹配：* 表示全部；否则精确匹配。 */
+    private fun ipcConsumesAllows(whitelist: List<String>, value: String): Boolean =
+        whitelist.any { it == "*" || it == value }
 
     private fun parseManifestFile(file: File): PluginManifest? {
         if (!file.isFile) return null
@@ -559,6 +579,30 @@ class PluginManager(private val context: Context) {
                 return Result.failure(IllegalArgumentException("dependencies 重复：$raw"))
             }
         }
+        if (m.provides.size > 30) return Result.failure(IllegalArgumentException("provides 通道过多（上限 30）"))
+        val channelSeen = HashSet<String>()
+        for (ch in m.provides) {
+            val c = ch.trim()
+            if (!Regex("^[A-Za-z0-9._-]{1,64}$").matches(c)) {
+                return Result.failure(IllegalArgumentException("provides 通道名不合法：$ch"))
+            }
+            if (!channelSeen.add(c)) return Result.failure(IllegalArgumentException("provides 通道重复：$c"))
+        }
+        if (m.consumes.events.size > 30 || m.consumes.calls.size > 30) {
+            return Result.failure(IllegalArgumentException("consumes 声明过多（events/calls 各上限 30）"))
+        }
+        for (ev in m.consumes.events) {
+            val e = ev.trim()
+            if (e != "*" && !Regex("^[A-Za-z0-9][A-Za-z0-9._:+-]{0,119}$").matches(e)) {
+                return Result.failure(IllegalArgumentException("consumes.events 事件名不合法：$ev"))
+            }
+        }
+        for (call in m.consumes.calls) {
+            val c = call.trim()
+            if (c != "*" && !Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,63}/(\\*|[A-Za-z0-9._-]{1,64})$").matches(c)) {
+                return Result.failure(IllegalArgumentException("consumes.calls 格式不合法：$call（应为 插件id/通道名 或 插件id/* 或 *）"))
+            }
+        }
         return Result.success(
             m.copy(
                 id = m.id.trim(),
@@ -570,6 +614,11 @@ class PluginManager(private val context: Context) {
                 networkDomains = m.networkDomains.map { it.trim().lowercase() }.filter { it.isNotEmpty() },
                 settings = settings,
                 panels = panels,
+                provides = channelSeen.toList(),
+                consumes = m.consumes.copy(
+                    events = m.consumes.events.map { it.trim() }.filter { it.isNotEmpty() },
+                    calls = m.consumes.calls.map { it.trim() }.filter { it.isNotEmpty() },
+                ),
             ),
         )
     }
@@ -753,6 +802,8 @@ class PluginManager(private val context: Context) {
             "action" -> g.copy(disabledActions = toggle(g.disabledActions))
             "theme" -> g.copy(disabledThemes = toggle(g.disabledThemes))
             "category" -> g.copy(disabledCategories = toggle(g.disabledCategories))
+            "ipcEvent" -> g.copy(disabledIpcEvents = toggle(g.disabledIpcEvents))
+            "ipcChannel" -> g.copy(disabledIpcChannels = toggle(g.disabledIpcChannels))
             else -> return Result.failure(IllegalArgumentException("未知功能类型：$kind"))
         }
         val updated = old.copy(grants = newGrants)
@@ -1057,6 +1108,32 @@ class PluginManager(private val context: Context) {
                 val host = appHost ?: return err("应用宿主未就绪")
                 host.handlePluginHost(method, argsJson)
             }
+            method == "ipc.emit" -> {
+                if (!allowed("ipc")) return err("未授予 ipc 权限（插件间通信）")
+                val event = argStr("event").trim()
+                if (event.isEmpty() || event.length > 120 || event.startsWith("on")) {
+                    return err("ipc.emit 事件名不合法（非空、≤120 字符，且不能以 on 开头保留给宿主事件）")
+                }
+                val payloadEl = args["payload"] ?: JsonObject(emptyMap())
+                val payloadStr = payloadEl.toString()
+                if (payloadStr.length > MAX_IPC_PAYLOAD_CHARS) {
+                    return err("ipc.emit 载荷过长（上限 ${MAX_IPC_PAYLOAD_CHARS / 1024} KB）")
+                }
+                val chain = parseIpcChain(args["_chain"]) + "$pluginId#$event"
+                if (chain.size > MAX_IPC_CALL_DEPTH) return err("插件间事件链过深（上限 $MAX_IPC_CALL_DEPTH 层）")
+                if (chain.count { it == "$pluginId#$event" } > 1) return err("检测到插件间事件循环：$event")
+                val ctxJson = buildJsonObject {
+                    put("event", event)
+                    put("from", pluginId)
+                    put("payload", payloadEl)
+                    put("timestamp", System.currentTimeMillis())
+                    put("_chain", JsonArray(chain.map { JsonPrimitive(it) }))
+                }.toString()
+                appendLogLocked(pluginId, "ipc.emit $event（${chain.size - 1} 跳）")
+                enqueueIpcEvent(event, ctxJson)
+                okEl(JsonPrimitive(true))
+            }
+            method == "plugins.call" -> callPluginChannel(pluginId, manifest, args)
             else -> {
                 val requiredPerm = when {
                     method.startsWith("settings.") -> "settings"
@@ -1350,6 +1427,118 @@ class PluginManager(private val context: Context) {
         }
     }
 
+    // ---------------- 插件间通信（V6） ----------------
+
+    private fun parseIpcChain(el: JsonElement?): List<String> {
+        val arr = el as? JsonArray ?: return emptyList()
+        return arr.take(MAX_IPC_CALL_DEPTH + 2).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.map { it.take(160) }
+    }
+
+    /** 非阻塞投递自定义事件到单线程有序队列；队列满时丢弃最旧并记录日志。 */
+    private fun enqueueIpcEvent(event: String, ctxJson: String) {
+        val pending = ipcEventPending.incrementAndGet()
+        if (pending > MAX_IPC_EVENT_QUEUE) {
+            ipcEventPending.decrementAndGet()
+            appendLogLocked("", "ipc.emit $event：事件队列已满（上限 $MAX_IPC_EVENT_QUEUE），丢弃")
+            return
+        }
+        runCatching {
+            ipcEventExecutor.execute {
+                try {
+                    dispatchIpcEvent(event, ctxJson)
+                } finally {
+                    ipcEventPending.decrementAndGet()
+                }
+            }
+        }.onFailure { ipcEventPending.decrementAndGet() }
+    }
+
+    /** 把自定义事件投递给已订阅、已授权 ipc 且开启了对应功能开关的插件；失败只记日志。 */
+    private fun dispatchIpcEvent(event: String, ctxJson: String) {
+        val owners = synchronized(lock) {
+            ensureLoadedLocked()
+            activeHookOwners(event).filter { (info, _) ->
+                info.permissionGranted("ipc") && info.featureEnabled("ipcEvent", event)
+            }
+        }
+        for ((info, runtime) in owners) {
+            runtime.invokeHook(event, ctxJson).onFailure { e ->
+                synchronized(lock) { appendLogLocked(info.id, "ipc 事件 $event 处理失败：${e.message}") }
+            }
+            synchronized(lock) { syncLogsPublished(info.id) }
+        }
+    }
+
+    /** 点对点调用目标插件导出的具名通道；所有校验在锁内完成，实际调用在锁外执行避免死锁。 */
+    private fun callPluginChannel(pluginId: String, manifest: PluginManifest, args: JsonObject): String {
+        fun okEl(v: JsonElement? = null): String = buildJsonObject {
+            put("ok", true)
+            if (v != null) put("result", v)
+        }.toString()
+        fun err(msg: String): String = buildJsonObject {
+            put("ok", false)
+            put("error", msg)
+        }.toString()
+        if (!hostPermissionGranted(pluginId, manifest, "ipc")) return err("未授予 ipc 权限（插件间通信）")
+        val targetId = args["pluginId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val channel = args["channel"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val argsEl = args["args"] ?: JsonObject(emptyMap())
+        if (targetId.isEmpty() || channel.isEmpty()) return err("plugins.call 需要 pluginId 与 channel")
+        val argsStr = argsEl.toString()
+        if (argsStr.length > MAX_IPC_PAYLOAD_CHARS) {
+            return err("plugins.call 参数过长（上限 ${MAX_IPC_PAYLOAD_CHARS / 1024} KB）")
+        }
+        val callerInfo = synchronized(lock) { ensureLoadedLocked(); infos[pluginId] }
+        val consumes = callerInfo?.manifest?.consumes?.calls.orEmpty()
+        if (!ipcCallAllowed(consumes, targetId, channel)) {
+            return err("未在 consumes.calls 中声明目标 $targetId/$channel（或 插件id/* / *）")
+        }
+        val chain = parseIpcChain(args["_chain"])
+        val visited = chain.map { it.substringBefore("#") }
+        if (chain.size >= MAX_IPC_CALL_DEPTH) return err("插件间调用链过深（上限 $MAX_IPC_CALL_DEPTH 层）")
+        if (targetId in visited) {
+            // 允许一层自调用（JS 运行时会用临时作用域避免自锁），但禁止 A→B→A 等互调环路
+            val selfReentry = targetId == pluginId && visited.count { it == pluginId } <= 1
+            if (!selfReentry) return err("检测到插件间循环调用：$targetId")
+        }
+        val prep = synchronized(lock) {
+            ensureLoadedLocked()
+            val target = infos[targetId]
+                ?: return err("目标插件不存在：$targetId")
+            if (!target.enabled || target.error != null) return err("目标插件未启用或加载失败：$targetId")
+            if (!target.permissionGranted("ipc")) return err("目标插件未授予 ipc 权限：$targetId")
+            if (!target.featureEnabled("ipcChannel", channel)) return err("目标通道已在权限矩阵中关闭：$targetId/$channel")
+            if (channel !in target.ipcChannels || channel !in target.manifest.provides) {
+                return err("目标插件未导出通道：$targetId/$channel")
+            }
+            val rt = runtimes[targetId] ?: return err("目标插件运行时未加载：$targetId")
+            rt
+        }
+        val ctxJson = buildJsonObject {
+            put("channel", channel)
+            put("args", argsEl)
+            put("from", pluginId)
+            put("timestamp", System.currentTimeMillis())
+            put("_chain", JsonArray((chain + pluginId).map { JsonPrimitive(it) }))
+        }.toString()
+        val res = prep.invokeIpcChannel(channel, ctxJson)
+        synchronized(lock) {
+            res.onFailure { e ->
+                appendLogLocked(pluginId, "plugins.call $targetId/$channel 失败：${e.message}")
+                appendLogLocked(targetId, "通道 $channel 被调用失败：${e.message}")
+            }
+            syncLogsPublished(pluginId)
+            syncLogsPublished(targetId)
+        }
+        val out = res.getOrElse { return err(it.message ?: "插件通道调用失败") }
+        if (out.length > MAX_IPC_PAYLOAD_CHARS) return err("plugins.call 返回值过长（上限 ${MAX_IPC_PAYLOAD_CHARS / 1024} KB）")
+        val resultEl = runCatching { json.parseToJsonElement(out) }.getOrDefault(JsonPrimitive(out))
+        return okEl(resultEl)
+    }
+
+    private fun ipcCallAllowed(whitelist: List<String>, targetId: String, channel: String): Boolean =
+        whitelist.any { w -> w == "*" || w == "$targetId/*" || w == "$targetId/$channel" }
+
     fun executeAction(pluginId: String, actionId: String, ctxJson: String): Result<String> {
         val runtime = synchronized(lock) {
             ensureLoadedLocked()
@@ -1527,5 +1716,6 @@ class PluginManager(private val context: Context) {
             runtimes.values.forEach { runCatching { it.close() } }
             runtimes.clear()
         }
+        runCatching { ipcEventExecutor.shutdownNow() }
     }
 }
