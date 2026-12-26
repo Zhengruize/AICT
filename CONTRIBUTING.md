@@ -27,6 +27,8 @@
 
 更多工程结构与测试清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
+CI：仓库预留了单元测试工作流模板 [docs/ci/android-ci.yml.example](docs/ci/android-ci.yml.example)，由维护者启用（添加 `.github/workflows/android-ci.yml` 需要带 `workflow` 权限的令牌或网页操作）。
+
 ## 代码约定
 
 - Kotlin + Jetpack Compose Material 3；新界面沿用现有组件（`ui/components`）与主题变量，避免硬编码颜色/字号。
