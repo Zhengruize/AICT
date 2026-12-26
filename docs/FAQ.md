@@ -63,6 +63,11 @@ Key 保存在本机应用私有目录，使用 Android Keystore 的 AES-256-GCM 
 **为什么插件没有触发钩子或工具不可见？**
 检查清单是否声明了对应权限（`tools` / `hooks` / `ui` 等）且已在权限矩阵/功能开关中开启；`minHostVersion` 不能高于当前 AICT 版本；`dependencies` 中的依赖插件需已安装、启用且版本满足。
 
+## 插件间通信
+
+**插件之间怎么通信？**
+V6 起可在清单声明 `ipc` 权限与 `provides` / `consumes` 白名单，用 `ctx.emit` 广播事件、`AICT.on(自定义事件)` 订阅，或用 `AICT.expose` 导出通道、`ctx.callPlugin(插件id, 通道, 参数)` 同步调用；详见 [插件开发文档](PLUGINS.md) 与 [插件间通信规划](PLUGIN_COMMUNICATION_PLAN.md)。
+
 ## 反馈与贡献
 
 - 遇到 Bug：请使用 [Issue 模板](https://github.com/Zhengruize/AICT/issues/new/choose)，附上 AICT 版本、Android 版本、机型、所用协议/模型和复现步骤（**不要贴 API Key**）。

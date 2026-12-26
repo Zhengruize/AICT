@@ -2,6 +2,13 @@
 
 本项目遵循语义化版本（主版本.次版本.修订号）与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。发布包见 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)。
 
+## [6.0.0] - 2026-12-27
+
+### Added
+- **插件间通信（V6）**：新增 `ipc` 权限、清单 `provides` / `consumes` 白名单、`AICT.expose` 导出具名通道、`ctx.emit` + `AICT.on(自定义事件)` 有序事件广播、`ctx.callPlugin` 点对点调用；DEX SDK 新增 `registerIpcChannel` / `registerIpcEvent` / `emit` / `callPlugin` 默认方法并兼容旧插件。
+- 限制与防护：单次消息 ≤ 64KB、事件队列上限 512、调用链深度 ≤ 8 并检测循环调用、宿主保留 `on*` 事件名禁止插件伪造；权限矩阵新增 `ipc` 开关与逐事件/逐通道开关，插件详情与安装确认展示通信白名单。
+- 新增 `PluginIpcTest`（5 项）覆盖事件有序投递、点对点调用、白名单与权限开关、载荷上限、循环调用与非法清单。
+
 ## [5.1.1] - 2026-12-27
 
 ### Added

@@ -11,9 +11,9 @@
 [![License](https://img.shields.io/github/license/Zhengruize/AICT?style=flat-square)](LICENSE)
 ![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 
-**[⬇️ Download latest APK](https://github.com/Zhengruize/AICT/releases/latest)** · Latest: **v5.1.1** · Android 8.0+ · Kotlin + Jetpack Compose + Material 3
+**[⬇️ Download latest APK](https://github.com/Zhengruize/AICT/releases/latest)** · Latest: **v6.0.0** · Android 8.0+ · Kotlin + Jetpack Compose + Material 3
 
-> Current APK: [AI-Chat-Terminal-v5.1.1.apk](https://github.com/Zhengruize/AICT/releases/download/v5.1.1/AI-Chat-Terminal-v5.1.1.apk) · SHA-256 `c9c89ede244ec59b1e12ecbf0cafb65aa61e57508688574503d76b275c4ee598`
+> Current APK: [AI-Chat-Terminal-v6.0.0.apk](https://github.com/Zhengruize/AICT/releases/download/v6.0.0/AI-Chat-Terminal-v6.0.0.apk) · SHA-256 `df29505a9d52e0afbe350cc3932d3e97e5393344c72ede75069fc9f48e41a2ec`
 
 ## Highlights
 

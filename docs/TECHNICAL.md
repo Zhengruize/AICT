@@ -4,12 +4,12 @@
 >
 > 相关文档：[开发与测试](DEVELOPMENT.md) · [插件开发](PLUGINS.md) · [上下文管理规划](CONTEXT_MANAGEMENT_PLAN.md) · [常见问题](FAQ.md) · [更新记录](../CHANGELOG.md) · [路线图](ROADMAP.md)
 >
-> 适用版本：V5.1.1
+> 适用版本：V6.0.0
 
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js / ask_user / recall_context** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **5.1.1** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **6.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -124,7 +124,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **HTML 面板**：面板 HTML 在应用内 WebView 打开，通过 `window.AictPanel`（getConfig / storage / call / log / notify）与插件交互；WebView 禁止直接联网与外跳，网络必须经 `AictPanel.call → 插件处理器 → ctx.http` 白名单
 - **DEX 插件（实验，高风险）**：`DexClassLoader` 加载 `classes.dex`，入口类实现 `:plugin-sdk` 模块的 `AictDexPlugin`（`onRegister(DexPluginHost)` + `onInvoke(type, id, payloadJson)` + `onUnload`），可注册工具 / 提供商 / 钩子并使用配置、存储、HTTP 白名单与日志；在应用进程内运行、无沙箱隔离，调用在插件专属单线程执行器上串行执行并带超时（工具 30s / 钩子 15s / 面板 25s / 协议 45s / 动作与分类 60s），超时后返回失败并重置插件实例与执行器；只应安装可信来源
 - **V4 全权限与全组件开放**：
-  - **权限矩阵**：设置 → 插件 → 权限与功能管理（一个界面按插件逐项开关）——14 个权限（network / filesystem / java / tools / providers / hooks / sessions / settings / search / ui / storage / core / plugins / dex）+ 每个工具 / 钩子 / 面板 / 提供商预设 / 自定义协议 / 界面动作 / 主题预设的独立开关；关闭立即生效，可恢复清单默认；显式开关优先于清单默认，未声明的权限也可手动授予
+  - **权限矩阵**：设置 → 插件 → 权限与功能管理（一个界面按插件逐项开关）——15 个权限（network / filesystem / java / tools / providers / hooks / sessions / settings / search / ui / storage / core / plugins / dex）+ 每个工具 / 钩子 / 面板 / 提供商预设 / 自定义协议 / 界面动作 / 主题预设的独立开关；关闭立即生效，可恢复清单默认；显式开关优先于清单默认，未声明的权限也可手动授予
   - **JS Java 互操作**：清单声明 `"*"` 或 `java` 且权限开启后，移除 Rhino ClassShutter/WrapFactory 限制，脚本可直接使用 `java.*`、`Packages`，并注入 `__aict_android_context` / `__aict_app` / `__aict_plugin_manager`；关闭即回到沙箱
   - **宿主 API**：`AICT.host(method, args)`（DEX 为 `host.call(method, argsJson)`）统一提供 `app.info`、`settings.get/update`、`providers.*`（含 API Key）、`search.*`、`sessions.*`（读/建/改/删完整会话）、`tools.list/call`（调用任意内置与插件工具）、`files.*`（文本/Base64 读写、追加、列表、stat、删除、mkdirs，相对路径落在插件私有目录）、`ui.notify/setThemeColor`、`plugins.list/install`（列出插件、请求安装新插件并弹出确认框）；JS `ctx` 同时暴露这些命名空间
   - **网络/文件全面开放**：授予 network 且 `networkDomains` 为空或 `*` 时无域名限制；`filesystem` 权限可读写绝对路径；关闭权限即拒绝

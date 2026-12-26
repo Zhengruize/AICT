@@ -10,9 +10,9 @@
 ![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose%20%2F%20Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 
-**[⬇️ 下载最新 APK](https://github.com/Zhengruize/AICT/releases/latest)** · 当前版本 **v5.1.1** · Android 8.0+ · [English README](README.en.md)
+**[⬇️ 下载最新 APK](https://github.com/Zhengruize/AICT/releases/latest)** · 当前版本 **v6.0.0** · Android 8.0+ · [English README](README.en.md)
 
-> 当前 APK：[AI-Chat-Terminal-v5.1.1.apk](https://github.com/Zhengruize/AICT/releases/download/v5.1.1/AI-Chat-Terminal-v5.1.1.apk) · SHA-256 `c9c89ede244ec59b1e12ecbf0cafb65aa61e57508688574503d76b275c4ee598`
+> 当前 APK：[AI-Chat-Terminal-v6.0.0.apk](https://github.com/Zhengruize/AICT/releases/download/v6.0.0/AI-Chat-Terminal-v6.0.0.apk) · SHA-256 `df29505a9d52e0afbe350cc3932d3e97e5393344c72ede75069fc9f48e41a2ec`
 
 ---
 
@@ -24,7 +24,7 @@
 - **协议和参数全开放**：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages；兼容任意自建/中转端点（OpenRouter、Ollama 等），模型参数可用表单或原始 JSON 自由覆盖。
 - **不止聊天，能干活**：模型可调用联网搜索、绘图、图表/流程图、看图（view-assets）、JS 计算器（run_js）、向用户提问（ask_user），并走 `draft → add_assets → reply` 草稿工作流与「工作过程」折叠展示。
 - **上下文真管理**：按模型窗口做 token 预算，分层瘦身、滚动摘要、硬阈值裁剪与拦截、用量诊断面板、手动压缩、`recall_context` 历史原文回看。
-- **插件平台**：JS 沙箱（常驻作用域 + 单线程串行 + 超时）、实验性 DEX 插件、14 项权限与逐功能开关、钩子（before/after request/tool、title、onContextBuild/onError）、自定义协议、HTML 面板、提供商预设、主题与动作。
+- **插件平台**：JS 沙箱（常驻作用域 + 单线程串行 + 超时）、实验性 DEX 插件、15 项权限与逐功能开关、钩子（before/after request/tool、title、onContextBuild/onError）、插件间通信（emit/on 事件总线 + expose/callPlugin 点对点调用）、自定义协议、HTML 面板、提供商预设、主题与动作。
 
 ## 适合谁
 
@@ -68,8 +68,8 @@
 | [常见问题 FAQ](docs/FAQ.md) | 安装、API Key、工具调用、上下文、插件安全 |
 | [插件开发文档](docs/PLUGINS.md) | 清单字段、JS/DEX API、钩子、面板、自定义协议与已知限制 |
 | [上下文管理规划](docs/CONTEXT_MANAGEMENT_PLAN.md) | 预算模型、分层瘦身、滚动摘要与路线 |
-| [插件间通信规划](docs/PLUGIN_COMMUNICATION_PLAN.md) | 事件总线、点对点调用、权限与防环设计（规划中） |
-| [开发与测试](docs/DEVELOPMENT.md) | 工程结构、构建命令、114 项单元测试清单 |
+| [插件间通信规划](docs/PLUGIN_COMMUNICATION_PLAN.md) | 事件总线、点对点调用、权限与防环设计（阶段 1–3 已实现） |
+| [开发与测试](docs/DEVELOPMENT.md) | 工程结构、构建命令、119 项单元测试清单 |
 | [更新记录 CHANGELOG](CHANGELOG.md) | 各版本变更 |
 | [路线图 ROADMAP](docs/ROADMAP.md) | 接下来准备做什么 |
 | [贡献指南](CONTRIBUTING.md) · [安全问题报告](SECURITY.md) | 参与开发与漏洞披露 |

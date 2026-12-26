@@ -36,8 +36,10 @@ my-plugin.zip
   "version": "1.0.0",
   "author": "作者名",
   "description": "插件说明",
-  "minHostVersion": "5.1.1",
+  "minHostVersion": "6.0.0",
   "dependencies": [],
+  "provides": ["translate"],
+  "consumes": { "events": ["com.example.updated"], "calls": ["com.example.dict/*"] },
   "runtime": "js",
   "entry": "main.js",
   "permissions": ["tools", "providers", "hooks", "ui", "storage", "network"],
@@ -66,10 +68,12 @@ my-plugin.zip
 | `entry` | 否 | JS 为相对 zip 根目录的脚本路径（默认 `main.js`）；DEX 为完整类名（如 `com.example.MyPlugin`） |
 | `permissions` | 否 | 权限声明，安装确认时展示。常用：`tools`、`providers`、`hooks`、`ui`、`storage`、`network`；可带参数如 `network:api.example.com` |
 | `networkDomains` | 否 | 网络白名单：精确域名或 `*.example.com`（匹配子域名与主域名）；`"*"` 表示任意域名。**为空或包含 `"*"` 时不限制域名**；未授予 `network` 权限则拒绝全部联网。要收紧访问范围必须显式列出域名 |
-| `minHostVersion` | 否 | 最低宿主版本（`1` / `1.2` / `1.2.3` 形式，如 `5.1.1`）；当前宿主版本低于它时拒绝安装，已安装插件加载时报错且不启用 |
+| `minHostVersion` | 否 | 最低宿主版本（`1` / `1.2` / `1.2.3` 形式，如 `6.0.0`）；当前宿主版本低于它时拒绝安装，已安装插件加载时报错且不启用 |
 | `dependencies` | 否 | 依赖的其他插件数组（最多 30 项）：`插件id` 或 `插件id>=1.2.0`；依赖必须已安装、启用且满足版本要求；有插件依赖时不能卸载被依赖者。仅做基础声明校验，不做依赖自动安装或版本求解 |
 | `settings` | 否 | 声明式配置表单，最多每字段 key 唯一，`key` 为 1–40 位 `[A-Za-z0-9_.-]`；类型：`text` / `textarea` / `password` / `switch` / `number` / `select`（`select` 必须提供 `options`） |
 | `panels` | 否 | HTML 面板列表：`id`（1–40 位 `[A-Za-z0-9_.-]`）、`title`、`entry`（`.html`/`.htm` 相对路径） |
+| `provides` | 否 | V6 插件间通信：本插件导出的具名通道白名单（最多 30 项，1–64 位 `[A-Za-z0-9._-]`）；`AICT.expose` 的通道必须在此列出才会注册 |
+| `consumes` | 否 | V6 插件间通信白名单：`{events:[...], calls:[...]}`，各最多 30 项。`events` 为允许订阅的自定义事件名（`*` 表示全部）；`calls` 为允许调用的目标 `插件id/通道名`、`插件id/*` 或 `*`。缺省为空表示不允许 |
 
 ### 配置值的类型
 
@@ -541,7 +545,7 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 5.1.1。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 6.0.0。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 
@@ -567,11 +571,12 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 | `storage` | `ctx.storage` 私有键值存储（面板 `AictPanel.storage*` 同样受控） | 默认开启（兼容旧插件） |
 | `core` | 核心行为覆盖类扩展（generateTitle 钩子、beforeTool 替换内置工具等） | 清单声明 `core` |
 | `plugins` | 列出已安装插件、通过 `plugins.install` 暂存并请求安装新的插件 zip（安装前仍弹出确认对话框） | 清单声明 `plugins` |
+| `ipc` | V6 插件间通信：广播/订阅事件、导出通道与点对点调用其它插件 | 清单声明 `ipc` |
 | `dex` | DEX 原生插件加载；关闭后 DEX 插件运行时不会加载 | `runtime=dex` 时默认开启 |
 
 - `plugin.json` 的 `permissions` 写 `"*"` 表示请求并默认授予全部权限。
 - 权限矩阵（`PluginGrants.permissions`）中显式 `true/false` 优先于清单默认值：**未声明的权限也可以由用户在权限矩阵中手动授予**；声明的权限也可以随时关闭。
-- 功能开关：`disabledTools / disabledHooks / disabledPanels / disabledProviders / disabledProtocols / disabledActions / disabledThemes`，在权限授予的基础上再逐项开关。
+- 功能开关：`disabledTools / disabledHooks / disabledPanels / disabledProviders / disabledProtocols / disabledActions / disabledThemes / disabledCategories / disabledIpcEvents / disabledIpcChannels`，在权限授予的基础上再逐项开关。
 - 关闭权限/功能立即生效：相关调用返回“未授予 X 权限 / 已在权限矩阵中关闭”；`java`、`dex` 权限变化会重新构建插件运行时。
 
 ### 9.2 全开放 Java 互操作（`java` 权限）
@@ -631,6 +636,8 @@ JS 中既可 `AICT.host(method, args)`，也可使用封装好的命名空间；
 | `ui.ask` | `{question|title, message?, options?, allowCustom?, placeholder?, timeoutMs?}` 或与 `ui.dialog` 相同字段 | 回答对象；`text` 为最终回答（自定义文本优先于预设选项） | `ui` |
 | `plugins.list` | `{}` | `[{id,name,version,runtime,enabled,error}]` | `plugins` |
 | `plugins.install` | `{path}`（仅限 `filesDir/plugin-files/` 下的 zip，即插件 `ctx.files` 的 `~/` 目录） | `{status:"pending_confirmation",message,manifest:{id,name,version,runtime,permissions}}`；校验清单（含 `minHostVersion` / `dependencies`）并弹出包含 SHA-256 指纹与风险提示的安装确认框，用户点同意后才真正安装 | `plugins` |
+| `ipc.emit` | `{event, payload}`（`event` 非空、≤120 字符、不能以 `on` 开头；`payload` ≤64KB） | `true`（异步有序广播，不阻塞发送方） | `ipc` |
+| `plugins.call` | `{pluginId, channel, args}`（`args` ≤64KB） | 目标通道返回值（≤64KB） | `ipc` |
 
 JS 命名空间示例：
 ```js
@@ -644,7 +651,7 @@ AICT.registerTool({
 });
 ```
 
-`ctx`（工具 / 钩子 / 动作 / 协议处理器）包含：`config`、`http`、`storage`、`log`、`notify`、`host`、`app`、`settings`、`providers`、`search`、`sessions`、`tools`、`files`、`ui`。
+`ctx`（工具 / 钩子 / 动作 / 协议处理器）包含：`config`、`http`、`storage`、`log`、`notify`、`host`、`app`、`settings`、`providers`、`search`、`sessions`、`tools`、`files`、`ui`、`emit(event, payload)`、`callPlugin(pluginId, channel, args)`。
 
 ### 9.4 扩展点总览
 
@@ -670,7 +677,7 @@ AICT.registerTool({
 **设置 → 插件 → 权限与功能管理**（或在插件详情点击“逐项开关权限与功能”）：
 
 - 每个插件一张卡片：启用总开关；
-- **权限**：14 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、插件管理、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
+- **权限**：15 个权限标签（网络、文件系统、Java 互操作、工具、提供商与协议、工作流钩子、会话读写、设置读写、搜索服务管理、界面扩展、插件私有存储、核心功能覆盖、插件管理、插件间通信、DEX 原生代码），高亮=已授予，点按切换；附“查看权限说明”和“恢复清单默认”；
 - **功能开关**：按类别列出该插件注册的每个工具、工作流钩子、面板、提供商预设、自定义协议、界面动作与主题，逐项开关；
 - 所有开关立即持久化到 `installed.json` 并即时影响运行中的调用；`java`/`dex` 变化会重新加载插件运行时。
 
@@ -766,6 +773,44 @@ AICT.registerCategory({
 - `panel` 非空时分类页直接嵌入该插件的 HTML 面板（与插件详情中打开的面板共用同一套 `AictPanel` 桥与权限校验）；面板被权限矩阵关闭或文件缺失时显示不可用提示。
 - 分类仅在插件启用、具备 `ui` 权限且分类功能开关开启时出现在「提供商」页；「模型 / 搜索」两个内置分类始终在。
 - 宿主 API 中 `PluginInfo.categories` / `PluginInfo.featureEnabled("category", id)` / `PluginManager.invokeCategory(pluginId, categoryId, entryId)` 提供同样的能力；JS 侧还可用 `ctx.tools.call` 等方式在 `onEntry` 中复用全部宿主能力。
+
+### 9.8 插件间通信（V6，6.0.0 起）
+
+插件之间新增两类受控通信原语，统一经宿主中转（插件拿不到彼此的运行时对象或作用域），默认关闭，需清单声明 `ipc` 权限并配置白名单。
+
+**1. 发布/订阅（异步广播）**
+
+- 发送：`ctx.emit(event, payload)` 或 `AICT.host("ipc.emit", {event, payload})`；异步入队、不阻塞发送方，按触发顺序依次投递。
+- 订阅：`AICT.on(event, function (ctx) { ... })`（自定义事件名，不能以 `on` 开头；宿主保留 `on*` 事件由宿主触发，不经过总线）。`ctx` 含只读 `event / from / payload / timestamp / _chain`。
+- 订阅方须：声明 `ipc` + `hooks` 权限、`consumes.events` 包含该事件名（或 `*`）、权限矩阵中 `ipc` 与对应事件开关均开启。
+
+**2. 点对点调用（同步请求-响应）**
+
+- 导出：`AICT.expose(channel, function (args, ctx) { ... })`，通道名须在清单 `provides` 中列出；`ctx` 含 `from / channel / args / config / timestamp / _chain`。
+- 调用：`ctx.callPlugin(pluginId, channel, args)` 或 `AICT.host("plugins.call", {pluginId, channel, args})`，返回目标通道返回值；失败抛出带原因的 Error。
+- 调用方须：`ipc` 权限、`consumes.calls` 包含 `目标插件id/通道名`、`目标插件id/*` 或 `*`；目标插件须启用、已授权 `ipc`、通道已导出且通道功能开关开启。
+
+**白名单与边界**
+- 单次 `payload` / `args` / 返回值 ≤ 64 KB；事件队列上限 512 条（满则丢弃最旧并记日志）；调用链深度 ≤ 8 层，检测到环（如 `A→B→A`）直接返回错误；允许一层自调用（JS 重入使用临时作用域）。
+- 失败只记日志，不打断主流程；`AICT.on` 自定义事件与宿主观察事件共用同一套按加载顺序串行分发的语义。
+- 权限矩阵中新增 `ipc` 权限开关与「订阅事件（插件间通信）」「导出通道（插件间通信）」逐项开关；插件详情与安装确认框展示 `provides` / `consumes`。
+- DEX 插件：`DexPluginHost` 新增默认方法 `registerIpcChannel(name)` / `registerIpcEvent(name)` / `emit(event, payloadJson)` / `callPlugin(pluginId, channel, argsJson)`，通过 `onInvoke("ipc", 通道名, payloadJson)` 接收调用。旧 DEX 插件二进制兼容。
+
+**示例**
+
+```js
+// 插件 A：导出通道（plugin.json：permissions 含 "ipc"，provides: ["translate"]）
+AICT.expose("translate", function (args, ctx) {
+  return { text: String(args.text || "").toUpperCase(), from: ctx.from };
+});
+
+// 插件 B：订阅事件并调用通道（permissions 含 "ipc"、"hooks"；
+// consumes: { events: ["com.example.updated"], calls: ["com.example.a/translate"] }）
+AICT.on("com.example.updated", function (ctx) {
+  ctx.log("收到来自 " + ctx.from + " 的更新：" + JSON.stringify(ctx.payload));
+});
+var res = ctx.callPlugin("com.example.a", "translate", { text: "hello" });
+```
 
 ---
 
