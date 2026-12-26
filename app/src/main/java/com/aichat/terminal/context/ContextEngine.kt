@@ -548,6 +548,113 @@ object ContextEngine {
         )
     }
 
+    // ---------------- 历史原文检索（recall_context） ----------------
+
+    /** 召回单条消息中与查询匹配的最高价值片段（已经是纯文本，不含 base64）。 */
+    private data class RecallHit(
+        val index: Int,
+        val label: String,
+        val score: Int,
+        val occurrence: Int,
+        val snippet: String,
+    )
+
+    private fun recallSnippet(text: String, terms: List<String>, maxChars: Int = 240): String {
+        val flat = text.replace(Regex("\\s+"), " ").trim()
+        if (flat.isEmpty()) return ""
+        val lower = flat.lowercase()
+        var at = -1
+        var matchedTerm = ""
+        for (t in terms) {
+            val p = lower.indexOf(t)
+            if (p >= 0 && (at < 0 || p < at)) {
+                at = p
+                matchedTerm = t
+            }
+        }
+        if (at < 0) return ""
+        val start = (at - maxChars / 3).coerceAtLeast(0)
+        val end = (at + maxChars * 2 / 3).coerceAtMost(flat.length)
+        val body = flat.substring(start, end).trim()
+        return (if (start > 0) "…" else "") + body + (if (end < flat.length) "…" else "")
+    }
+
+    /**
+     * 本地历史原文关键词检索（recall_context 工具的实现）：
+     * 不把完整旧历史放回请求，只返回命中消息的标识与片段；原文始终保留在本地。
+     */
+    fun recall(messages: List<ChatMessage>, query: String, limit: Int = 4, maxTotalChars: Int = 4_000): String {
+        val q = query.trim()
+        val terms = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.distinct().take(8)
+        if (terms.isEmpty()) return "query 不能为空"
+        val maxHits = limit.coerceIn(1, 10)
+        val hits = ArrayList<RecallHit>()
+        for ((i, m) in messages.withIndex()) {
+            val candidates = ArrayList<Pair<String, String>>()
+            if (m.content.isNotBlank()) {
+                candidates.add((if (m.role == Role.USER) "用户" else "助手") to m.content)
+            }
+            if (m.role == Role.ASSISTANT && m.processText.isNotBlank()) {
+                candidates.add("助手过程" to m.processText)
+            }
+            for (r in m.toolRuns) {
+                if (r.resultText.isNotBlank()) {
+                    candidates.add("工具 ${r.name.ifBlank { "?" }}" to r.resultText)
+                }
+                r.error?.takeIf { it.isNotBlank() }?.let { candidates.add("工具 ${r.name.ifBlank { "?" }} 错误" to it) }
+                r.asset?.title?.takeIf { it.isNotBlank() }?.let { candidates.add("素材" to it) }
+            }
+            if (candidates.isEmpty()) continue
+            var bestLabel = ""
+            var bestSnippet = ""
+            var bestScore = 0
+            var bestOcc = 0
+            for ((label, text) in candidates) {
+                val lower = text.lowercase()
+                var distinct = 0
+                var occ = 0
+                var firstAt = -1
+                for (t in terms) {
+                    val p = lower.indexOf(t)
+                    if (p >= 0) {
+                        distinct++
+                        if (firstAt < 0 || p < firstAt) firstAt = p
+                        var from = 0
+                        while (occ < 40) {
+                            val k = lower.indexOf(t, from)
+                            if (k < 0) break
+                            occ++
+                            from = k + t.length
+                        }
+                    }
+                }
+                if (distinct == 0) continue
+                val score = distinct * 100 + occ
+                if (score > bestScore) {
+                    bestScore = score
+                    bestOcc = occ
+                    bestLabel = label
+                    bestSnippet = recallSnippet(text, terms)
+                }
+            }
+            if (bestScore > 0) {
+                hits.add(RecallHit(i, bestLabel, bestScore, bestOcc, bestSnippet))
+            }
+        }
+        if (hits.isEmpty()) {
+            return "没有在本地历史原文中找到包含「$q」的消息（共 ${messages.size} 条）。可尝试更短或不同的关键词。"
+        }
+        val ordered = hits.sortedWith(compareByDescending<RecallHit> { it.score }.thenByDescending { it.index }).take(maxHits)
+        val sb = StringBuilder()
+        sb.append("在本地历史原文（共 ${messages.size} 条消息）中命中 ${ordered.size} 条（按相关度与时间排序，仅返回片段）：\n")
+        ordered.forEachIndexed { n, h ->
+            sb.append("${n + 1}. [第 ${h.index + 1} 条 · ${h.label}] ${h.snippet}\n")
+        }
+        sb.append("（完整原文仍保存在本地；如需更多细节可更换关键词再次调用 recall_context。）")
+        val out = sb.toString()
+        return if (out.length > maxTotalChars) out.take(maxTotalChars) + "\n…（结果过长已截断）" else out
+    }
+
     // ---------------- 摘要输入 / 输出 ----------------
 
     /** 把一批消息渲染为摘要模型的输入文本：不含 base64，截断超长工具结果，控制总长。 */

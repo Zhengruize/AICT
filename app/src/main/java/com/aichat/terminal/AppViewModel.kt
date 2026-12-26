@@ -189,6 +189,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     private val pluginToolCallDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val pluginDialogWaiters = ConcurrentHashMap<String, CompletableDeferred<PluginDialogAnswer>>()
+    /** 插件观察事件的有序单线程队列：按提交顺序串行分发，跨协程也不会乱序 */
+    private val pluginEventExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aict-plugin-events").apply { isDaemon = true }
+    }
     /** 当前生成轮次等待用户回答（ask_user / 插件对话框）的累计耗时，不计入工作过程用时 */
     @Volatile
     private var activeUserWaitCounter: java.util.concurrent.atomic.AtomicLong? = null
@@ -622,7 +626,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "app.info" -> {
                     val st = _state.value
                     pluginHostOk(buildJsonObject {
-                        put("versionName", "5.0.1")
+                        put("versionName", "5.1.0")
                         put("packageName", getApplication<Application>().packageName)
                         put("sdkInt", android.os.Build.VERSION.SDK_INT)
                         put("filesDir", getApplication<Application>().filesDir.absolutePath)
@@ -833,6 +837,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         toolViewAssets = sess?.toolViewAssets ?: true,
                         toolRunJs = sess?.toolRunJs ?: true,
                         toolAskUser = sess?.toolAskUser ?: true,
+                        toolRecallContext = sess?.toolRecallContext ?: true,
                         toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
                     )
                     val pluginSpecs = pluginManager.pluginToolSpecsUnsafe().map { t ->
@@ -875,6 +880,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         toolViewAssets = sess?.toolViewAssets ?: true,
                         toolRunJs = sess?.toolRunJs ?: true,
                         toolAskUser = sess?.toolAskUser ?: true,
+                        toolRecallContext = sess?.toolRecallContext ?: true,
                         toolCallMode = sess?.toolCallMode ?: ToolCallMode.BOTH,
                     )
                     pluginToolCallDepth.incrementAndGet()
@@ -889,6 +895,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 sessionSettings,
                                 state,
                                 requireDraftMode = sess?.requireDraftMode ?: true,
+                                sessionId = sess?.id,
                             )
                         }
                     } finally {
@@ -1011,7 +1018,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         pluginDialogWaiters.values.forEach { it.complete(PluginDialogAnswer(confirmed = false, cancelled = true)) }
         pluginDialogWaiters.clear()
+        runCatching { pluginEventExecutor.shutdownNow() }
         super.onCleared()
+    }
+
+    /** 非阻塞提交观察事件（onUserMessage / onSessionCreate 等）：进入单线程有序队列。 */
+    private fun enqueuePluginEvent(event: String, ctxJson: String) {
+        runCatching {
+            pluginEventExecutor.execute {
+                runCatching { pluginManager.dispatchObserveHooks(event, ctxJson) }
+            }
+        }
+    }
+
+    /** 等待观察事件完成（onReply / onContextBuild / onError / onSessionDelete）：仍经过有序队列，保证事件顺序。 */
+    private suspend fun dispatchPluginEventAwait(event: String, ctxJson: String) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val future = pluginEventExecutor.submit {
+                    runCatching { pluginManager.dispatchObserveHooks(event, ctxJson) }
+                }
+                future.get()
+            }
+        }
     }
 
     private fun parsePluginDialogSpec(method: String, args: JsonObject): Result<PluginDialogSpec> {
@@ -1410,7 +1439,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             refreshSessions()
             val ctx = buildJsonObject { put("sessionId", id) }.toString()
-            withContext(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionDelete", ctx) }
+            dispatchPluginEventAwait("onSessionDelete", ctx)
             toast("会话已删除")
         }
     }
@@ -1428,7 +1457,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshSessions()
             ids.forEach { id ->
                 val ctx = buildJsonObject { put("sessionId", id) }.toString()
-                viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionDelete", ctx) }
+                enqueuePluginEvent("onSessionDelete", ctx)
             }
             toast("已删除 ${ids.size} 个会话")
         }
@@ -1795,10 +1824,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             put("messageId", userMsg.id)
             put("text", textTrim)
         }.toString()
-        viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onUserMessage", userHookCtx) }
+        enqueuePluginEvent("onUserMessage", userHookCtx)
         if (firstMessage) {
             val ctx = buildJsonObject { put("sessionId", updated.id); put("title", updated.title) }.toString()
-            viewModelScope.launch(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onSessionCreate", ctx) }
+            enqueuePluginEvent("onSessionCreate", ctx)
         }
         startGeneration(updated, provider, model, key, useSearch)
         if (isDefaultTitle && st.settings.aiGenerateTitle) {
@@ -1876,6 +1905,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolViewAssets = session.toolViewAssets,
             toolRunJs = session.toolRunJs,
             toolAskUser = session.toolAskUser,
+            toolRecallContext = session.toolRecallContext,
             toolCallMode = session.toolCallMode,
             requireDraftMode = session.requireDraftMode,
             // 摘要只在其覆盖范围完全落在分支保留的前缀内时沿用
@@ -1956,6 +1986,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolViewAssets = sessionBefore.toolViewAssets,
             toolRunJs = sessionBefore.toolRunJs,
             toolAskUser = sessionBefore.toolAskUser,
+            toolRecallContext = sessionBefore.toolRecallContext,
             toolCallMode = sessionBefore.toolCallMode,
         )
         // 已启用插件注册的工具：在非“仅 JS”模式直接下发给模型，在所有允许 JS 的模式下也可经 aict.call 调用
@@ -2097,9 +2128,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     var failed = false
                     val protocolAdapter = if (provider.pluginProtocolId.isNotBlank()) pluginManager.protocolAdapterFor(provider) else null
                     if (provider.pluginProtocolId.isNotBlank() && protocolAdapter == null) {
-                        updateAssistant(sessionBefore.id, assistant.id) { m ->
-                            m.copy(error = "插件自定义协议「${provider.pluginProtocolId}」不可用：插件已停用、未授予 providers 权限，或该协议/提供商在权限矩阵中被关闭")
-                        }
+                        val msg = "插件自定义协议「${provider.pluginProtocolId}」不可用：插件已停用、未授予 providers 权限，或该协议/提供商在权限矩阵中被关闭"
+                        updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = msg) }
+                        dispatchPluginError(sessionBefore.id, "protocol", msg, provider, model)
                         break
                     }
                     val workflowViaSdk = hasWorkflow && tools.none { it.name == Tooling.REPLY }
@@ -2112,6 +2143,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     while (true) {
                         calls = emptyList()
                         failed = false
+                        var failureMessage: String? = null
                         // 上下文管理：摘要覆盖 → 保留最近 N 轮 → 软阈值瘦身 → 硬阈值摘要/整轮裁剪
                         val contextNow = _state.value.session?.takeIf { it.id == sessionBefore.id } ?: latestSession
                         val ctxResult = buildRequestContext(
@@ -2128,8 +2160,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         lastContextStats = ctxPlan.stats
                         lastDroppedIds = ctxPlan.droppedMessageIds
                         if (stopRequested) break
+                        // onContextBuild：观察本次请求的预算、瘦身、裁剪与摘要结果（只读，不阻断）
+                        dispatchContextBuildHook(sessionBefore.id, provider, requestModel, ctxPlan, baseHistory.size)
                         if (ctxPlan.stats.blocked != null) {
-                            updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ctxPlan.stats.blocked) }
+                            val blocked = ctxPlan.stats.blocked
+                            updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = blocked) }
+                            dispatchPluginError(sessionBefore.id, "context", blocked, provider, requestModel)
                             failed = true
                             break
                         }
@@ -2198,12 +2234,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 is StreamEvent.Done -> Unit
                                 is StreamEvent.Failure -> {
                                     failed = true
+                                    failureMessage = ev.message
                                     updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = ev.message) }
                                 }
                             }
                         }
                         activeCall = null
 
+                        if (failed && !stopRequested) {
+                            dispatchPluginError(
+                                sessionBefore.id, "model", failureMessage ?: "模型请求失败",
+                                provider, requestModel,
+                            )
+                        }
                         if (stopRequested || failed) break
                         if (calls.isNotEmpty()) break
                         if (!hasWorkflow) break
@@ -2223,40 +2266,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             continue
                         }
                         // 重试耗尽：有正文就降级为正式答复并提示；空正文则报错
+                        val draftFallbackMsg: String
                         if (attemptText.isNotBlank()) {
+                            draftFallbackMsg = if (draftRetryCount > 0) {
+                                "模型未按 draft 模式调用 reply（已自动重试 $draftRetryCount 次），已将普通文字降级为正式答复"
+                            } else {
+                                "模型未按 draft 模式调用 reply，已将普通文字降级为正式答复"
+                            }
                             updateAssistant(sessionBefore.id, assistant.id) { m ->
                                 m.copy(
                                     content = attemptText,
                                     processText = "",
-                                    error = if (draftRetryCount > 0) {
-                                        "模型未按 draft 模式调用 reply（已自动重试 $draftRetryCount 次），已将普通文字降级为正式答复"
-                                    } else {
-                                        "模型未按 draft 模式调用 reply，已将普通文字降级为正式答复"
-                                    },
+                                    error = draftFallbackMsg,
                                 )
                             }
                         } else {
+                            draftFallbackMsg = if (draftRetryCount > 0) {
+                                "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），已自动重试 $draftRetryCount 次"
+                            } else {
+                                "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），本轮已中止"
+                            }
                             updateAssistant(sessionBefore.id, assistant.id) { m ->
-                                m.copy(
-                                    error = if (draftRetryCount > 0) {
-                                        "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），已自动重试 $draftRetryCount 次"
-                                    } else {
-                                        "模型未按工作流发布最终答复（未调用 reply 或 aict.reply），本轮已中止"
-                                    },
-                                )
+                                m.copy(error = draftFallbackMsg)
                             }
                         }
+                        dispatchPluginError(sessionBefore.id, "draft", draftFallbackMsg, provider, requestModel)
                         break
                     }
                     if (stopRequested || failed) break
                     if (calls.isEmpty()) break
                     if (toolRound > maxToolRounds) {
-                        updateAssistant(sessionBefore.id, assistant.id) { m ->
-                            m.copy(
-                                error = "已达到最大工具调用轮次（$maxToolRounds），停止继续调用；" +
-                                    "可在 设置 → 工具调用 中调大上限",
-                            )
-                        }
+                        val roundsMsg = "已达到最大工具调用轮次（$maxToolRounds），停止继续调用；" +
+                            "可在 设置 → 工具调用 中调大上限"
+                        updateAssistant(sessionBefore.id, assistant.id) { m -> m.copy(error = roundsMsg) }
+                        dispatchPluginError(sessionBefore.id, "tool_rounds", roundsMsg, provider, requestModel)
                         break
                     }
 
@@ -2305,6 +2348,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             executeTool(
                                 effectiveCall, callId, model, sessionSettings, toolState,
                                 requireDraftMode = requireDraftMode, extraRuns = extraRuns,
+                                sessionId = sessionBefore.id,
                             ) { sub ->
                                 updateAssistant(sessionBefore.id, assistant.id) { m ->
                                     if (m.toolRuns.any { it.id == sub.id }) m else m.copy(toolRuns = m.toolRuns + sub)
@@ -2328,6 +2372,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     extraRuns.filterNot { it.id in known },
                             )
                         }
+                        if (run.status == "error") {
+                            runCatching {
+                                dispatchPluginError(
+                                    sessionBefore.id, "tool",
+                                    run.error ?: run.resultText.ifBlank { "工具执行失败" },
+                                    provider, requestModel, toolName = run.name,
+                                )
+                            }
+                        }
                         maybeAutoSave()
                         val live = _state.value.session
                         if (live != null && live.id == sessionBefore.id) persistSessionNow(live)
@@ -2338,7 +2391,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 put("sessionId", sessionBefore.id)
                                 put("content", toolState.reply.orEmpty())
                             }.toString()
-                            withContext(Dispatchers.IO) { pluginManager.dispatchObserveHooks("onReply", replyCtx) }
+                            dispatchPluginEventAwait("onReply", replyCtx)
                             published = true
                             break
                         }
@@ -2350,11 +2403,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val genMsg = "生成失败：${e.message ?: e.javaClass.simpleName}"
                 lastAssistantId?.let { id ->
-                    updateAssistant(sessionBefore.id, id) { m ->
-                        m.copy(error = "生成失败：${e.message ?: e.javaClass.simpleName}")
-                    }
+                    updateAssistant(sessionBefore.id, id) { m -> m.copy(error = genMsg) }
                 }
+                runCatching { dispatchPluginError(sessionBefore.id, "generation", genMsg, provider, model) }
             } finally {
                 withContext(NonCancellable) {
                     finishGeneration(
@@ -2394,6 +2447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toolViewAssets = session.toolViewAssets,
             toolRunJs = session.toolRunJs,
             toolAskUser = session.toolAskUser,
+            toolRecallContext = session.toolRecallContext,
             toolCallMode = session.toolCallMode,
         )
         val pluginToolSpecs = buildPluginToolSpecs()
@@ -2863,6 +2917,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------- 插件观察钩子：上下文 / 错误 ----------------
+
+    /** onContextBuild：每次请求完成上下文预算规划后触发（只读观察：预算、分区 token、瘦身、裁剪、摘要状态）。 */
+    private suspend fun dispatchContextBuildHook(
+        sessionId: String,
+        provider: ProviderConfig,
+        model: ModelConfig,
+        plan: ContextEngine.ContextPlan,
+        messageCount: Int,
+    ) {
+        val st = plan.stats
+        val ctx = buildJsonObject {
+            put("sessionId", sessionId)
+            put("providerId", provider.id)
+            put("modelId", model.id)
+            put("providerName", provider.name)
+            put("messageCount", messageCount)
+            put("totalRounds", st.totalRounds)
+            put("sentRounds", st.sentRounds)
+            put("summarizedMessages", st.summarizedMessages)
+            put("droppedRounds", st.droppedRounds)
+            put("droppedMessages", st.droppedMessages)
+            put("contextWindow", st.contextWindow)
+            put("reservedOutput", st.reservedOutput)
+            put("safetyMargin", st.safetyMargin)
+            put("inputBudget", st.inputBudget)
+            put("softLimit", st.softLimit)
+            put("hardLimit", st.hardLimit)
+            put("systemTokens", st.systemTokens)
+            put("toolsTokens", st.toolsTokens)
+            put("summaryTokens", st.summaryTokens)
+            put("historyTokens", st.historyTokens)
+            put("totalTokens", st.totalTokens)
+            put("slimmed", st.slimmed)
+            put("degradedAttachments", st.degradedAttachments)
+            put("removedImages", st.removedImages)
+            put("truncatedToolRuns", st.truncatedToolRuns)
+            put("needsSummary", plan.needsSummary)
+            put("summaryFailed", st.summaryFailed)
+            put("droppedMessageIds", buildJsonArray { plan.droppedMessageIds.forEach { add(JsonPrimitive(it)) } })
+            put("blocked", st.blocked ?: "")
+        }.toString()
+        dispatchPluginEventAwait("onContextBuild", ctx)
+    }
+
+    /** onError：模型请求失败 / 工具失败 / 上下文拦截 / 协议或 draft 工作流出错时触发（只读观察，不阻断流程）。 */
+    private suspend fun dispatchPluginError(
+        sessionId: String,
+        stage: String,
+        message: String,
+        provider: ProviderConfig? = null,
+        model: ModelConfig? = null,
+        toolName: String? = null,
+    ) {
+        val ctx = buildJsonObject {
+            put("sessionId", sessionId)
+            put("stage", stage)
+            put("message", message)
+            if (provider != null) {
+                put("providerId", provider.id)
+                put("providerName", provider.name)
+            }
+            if (model != null) put("modelId", model.id)
+            if (toolName != null) put("toolName", toolName)
+        }.toString()
+        dispatchPluginEventAwait("onError", ctx)
+    }
+
     private suspend fun executeTool(
         call: ToolCall,
         callId: String,
@@ -2870,6 +2992,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         settings: AppSettings,
         state: ToolRoundState,
         requireDraftMode: Boolean = true,
+        sessionId: String? = null,
         extraRuns: MutableList<ToolRun>? = null,
         onSubRun: ((ToolRun) -> Unit)? = null,
     ): ToolRun {
@@ -3093,6 +3216,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
+                Tooling.RECALL_CONTEXT -> {
+                    val query = args.str("query")
+                    if (query.isBlank()) return errorRun(callId, call, "query 不能为空，请提供要检索的关键词")
+                    val limit = (args.int("limit") ?: 4).coerceIn(1, 10)
+                    val sid = sessionId ?: _state.value.session?.id
+                    val live = _state.value.session
+                    val sess = if (live != null && (sid == null || live.id == sid)) live
+                    else sid?.let { id -> withContext(Dispatchers.IO) { repo.loadSession(id) } }
+                    if (sess == null) return errorRun(callId, call, "当前没有可检索的会话历史")
+                    val text = ContextEngine.recall(sess.messages, query, limit)
+                    ToolRun(
+                        id = callId,
+                        name = call.name,
+                        arguments = call.arguments,
+                        status = "done",
+                        resultText = text,
+                    )
+                }
+
                 Tooling.VIEW_ASSETS -> {
                     if (!model.vision) return errorRun(callId, call, "当前模型不支持视觉输入，无法查看图片")
                     val assetId = args.str("asset_id")
@@ -3139,7 +3281,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             val subId = "sdk_" + newId()
                             val subCall = ToolCall(id = subId, name = toolName, arguments = paramsJson)
                             val subRun = runBlocking {
-                                executeTool(subCall, subId, model, settings, state, requireDraftMode = requireDraftMode)
+                                executeTool(subCall, subId, model, settings, state, requireDraftMode = requireDraftMode, sessionId = sessionId)
                             }
                             sdkRuns.add(subRun)
                             onSubRun?.invoke(subRun)

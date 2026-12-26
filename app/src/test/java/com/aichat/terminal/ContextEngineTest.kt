@@ -345,4 +345,60 @@ class ContextEngineTest {
         assertEquals(0.90f, AppSettings().contextHardRatio)
         assertTrue(AppSettings().contextSummaryModel.isEmpty())
     }
+
+    @Test
+    fun recallSearchesLocalHistoryAndReturnsBoundedSnippets() {
+        val msgs = listOf(
+            ChatMessage(id = "u1", role = Role.USER, content = "请帮我记住密码是 KEY_FACT_42，以后要用"),
+            ChatMessage(
+                id = "a1",
+                role = Role.ASSISTANT,
+                content = "好的，已记住。",
+                processText = "过程记录：用户提到 KEY_FACT_42，需要在后续回答引用",
+                toolRuns = listOf(
+                    com.aichat.terminal.data.ToolRun(
+                        name = "websearch",
+                        resultText = "搜索结果：another_key_fact_42 appears here",
+                    ),
+                ),
+            ),
+            ChatMessage(id = "u2", role = Role.USER, content = "今天天气怎么样"),
+            ChatMessage(id = "u3", role = Role.USER, content = "再问一个无关问题"),
+        )
+        val out = ContextEngine.recall(msgs, "key_fact_42", limit = 3)
+        assertTrue(out, out.contains("第 1 条 · 用户"))
+        // 同一消息只返回最佳片段（这里过程文字与工具结果都命中，取先匹配到的过程文字），命中 2 条消息
+        assertTrue(out, out.contains("第 2 条 · 助手过程"))
+        assertTrue(out, out.contains("命中 2 条"))
+        assertFalse("不相关消息不应返回", out.contains("今天天气"))
+
+        // 仅工具结果命中的消息也能被检索到
+        val toolOnly = listOf(
+            ChatMessage(
+                id = "t1",
+                role = Role.ASSISTANT,
+                content = "已完成搜索",
+                toolRuns = listOf(com.aichat.terminal.data.ToolRun(name = "websearch", resultText = "结果包含 UNIQUE_TOKEN_777")),
+            ),
+        )
+        val toolOut = ContextEngine.recall(toolOnly, "unique_token_777")
+        assertTrue(toolOut, toolOut.contains("工具 websearch") && toolOut.contains("UNIQUE_TOKEN_777"))
+
+        // limit 生效
+        val limited = ContextEngine.recall(msgs, "key_fact_42", limit = 1)
+        assertTrue(limited, limited.contains("命中 1 条"))
+
+        // 多个关键词提高排序权重，且只返回片段而非完整原文
+        val long = "前缀".repeat(40) + " TARGET_ALPHA 中间 " + "TARGET_BETA " + "后缀".repeat(200)
+        val longMsgs = listOf(ChatMessage(id = "l1", role = Role.ASSISTANT, content = long))
+        val multi = ContextEngine.recall(longMsgs, "TARGET_ALPHA TARGET_BETA", limit = 2)
+        assertTrue(multi, multi.contains("TARGET_ALPHA") && multi.contains("TARGET_BETA"))
+        assertTrue("片段应带省略号", multi.contains("…"))
+        assertTrue("不应返回完整原文", multi.length < long.length)
+
+        // 无结果提示
+        val none = ContextEngine.recall(msgs, "不存在的内容")
+        assertTrue(none, none.contains("没有在本地历史原文中找到"))
+        assertTrue(ContextEngine.recall(msgs, "  ").contains("query 不能为空"))
+    }
 }

@@ -49,6 +49,7 @@ object JsRunner {
         "draw-svg", "draw-chart", "draw-flow",
         "draft", "read_draft", "edit_draft", "add_assets", "reply",
         "ask_user",
+        "recall_context",
     )
     private const val MAX_CODE_CHARS = 20_000
     private const val MAX_OUTPUT_CHARS = 8_000
@@ -315,6 +316,7 @@ object JsRunner {
                 addAssets: function (p) { return call("add_assets", p); },
                 reply: function () { return call("reply", {}); },
                 askUser: function (p) { return call("ask_user", asObject(p, "question")); },
+                recallContext: function (p) { return call("recall_context", asObject(p, "query")); },
                 call: function (name, params) { return call(name, params); },
                 callTool: function (name, params) { return call(name, params); }
               };
@@ -325,6 +327,7 @@ object JsRunner {
               api.edit_draft = api.editDraft;
               api.add_assets = api.addAssets;
               api.ask_user = api.askUser;
+              api.recall_context = api.recallContext;
               return api;
             })();
         """.trimIndent()

@@ -308,4 +308,126 @@ Aict.registerProvider({
         assertEquals("1.1.0", updated.manifest.version)
         assertEquals("KEEP", updated.config["prefix"])
     }
+
+    private fun manifestPlugin(
+        id: String,
+        version: String = "1.0.0",
+        minHostVersion: String = "",
+        dependencies: String = "[]",
+        main: String = SAMPLE_MAIN,
+    ): ByteArray {
+        val files = LinkedHashMap<String, String>()
+        files["plugin.json"] = """
+            {
+              "schemaVersion": 1,
+              "id": "$id",
+              "name": "$id",
+              "version": "$version",
+              "runtime": "js",
+              "entry": "main.js",
+              "permissions": ["tools"],
+              "networkDomains": [],
+              "settings": [],
+              "panels": [],
+              "minHostVersion": "$minHostVersion",
+              "dependencies": $dependencies
+            }
+        """.trimIndent()
+        files["main.js"] = main
+        return zipOf(files)
+    }
+
+    @Test
+    fun manifestHostVersionAndDependenciesAreEnforced() {
+        // minHostVersion 高于宿主：发送前就拒绝安装
+        val tooNew = manager.installFromBytes(manifestPlugin("com.aict.newer", minHostVersion = "99.0.0"))
+        assertTrue(tooNew.isFailure)
+        assertTrue(tooNew.exceptionOrNull()!!.message, tooNew.exceptionOrNull()!!.message!!.contains("宿主版本"))
+
+        // 非法依赖格式与自依赖
+        assertTrue(manager.installFromBytes(manifestPlugin("com.aict.baddep", dependencies = """["bad dep!!"]""")).isFailure)
+        assertTrue(manager.installFromBytes(manifestPlugin("com.aict.selfdep", dependencies = """["com.aict.selfdep"]""")).isFailure)
+
+        // 依赖未安装：拒绝安装
+        val dependOnB = manifestPlugin(
+            "com.aict.depend.a",
+            dependencies = """["com.aict.depend.b>=1.2.0"]""",
+        )
+        val missing = manager.installFromBytes(dependOnB)
+        assertTrue(missing.isFailure)
+        assertTrue(missing.exceptionOrNull()!!.message, missing.exceptionOrNull()!!.message!!.contains("缺少依赖插件 com.aict.depend.b"))
+
+        // 依赖版本过低：拒绝安装
+        assertTrue(manager.installFromBytes(manifestPlugin("com.aict.depend.b", version = "1.0.0")).isSuccess)
+        val oldDep = manager.installFromBytes(dependOnB)
+        assertTrue(oldDep.isFailure)
+        assertTrue(oldDep.exceptionOrNull()!!.message, oldDep.exceptionOrNull()!!.message!!.contains("版本过低"))
+
+        // 升级依赖到满足版本：安装成功
+        assertTrue(manager.installFromBytes(manifestPlugin("com.aict.depend.b", version = "1.2.0")).isSuccess)
+        val ok = manager.installFromBytes(dependOnB)
+        assertTrue(ok.isSuccess)
+        assertNull(ok.getOrThrow().error)
+
+        // 有插件依赖时不能卸载被依赖插件
+        val blocked = manager.uninstall("com.aict.depend.b")
+        assertTrue(blocked.isFailure)
+        assertTrue(blocked.exceptionOrNull()!!.message, blocked.exceptionOrNull()!!.message!!.contains("依赖该插件"))
+        // 先卸载依赖者后可卸载
+        assertTrue(manager.uninstall("com.aict.depend.a").isSuccess)
+        assertTrue(manager.uninstall("com.aict.depend.b").isSuccess)
+
+        // 已安装的依赖被停用后，重新加载时依赖方报错且不启用运行时
+        assertTrue(manager.installFromBytes(manifestPlugin("com.aict.depend.b", version = "1.2.0")).isSuccess)
+        assertTrue(manager.installFromBytes(dependOnB).isSuccess)
+        assertTrue(manager.setEnabled("com.aict.depend.b", false).isSuccess)
+        val reloaded = PluginManager(context)
+        reloaded.loadAll()
+        val info = reloaded.pluginInfo("com.aict.depend.a")
+        assertNotNull(info)
+        assertTrue("依赖停用应标记错误：${info?.error}", info?.error?.contains("依赖插件 com.aict.depend.b 已停用") == true)
+    }
+
+    @Test
+    fun jsTopLevelStatePersistsAndCallsAreSerialized() {
+        val main = """
+var counter = 0;
+Aict.registerHook("beforeRequest", function (ctx) {
+  counter++;
+  return { systemPromptAppend: "HOOK#" + counter + ":" + (ctx.userText || "") };
+});
+Aict.registerTool({
+  id: "count", title: "计数", parameters: { type: "object", properties: {} },
+  run: function (args, ctx) {
+    counter++;
+    return "count=" + counter;
+  }
+});
+        """.trimIndent()
+        val info = manager.installFromBytes(
+            jsPlugin(
+                id = "com.aict.stateful",
+                permissions = """["tools","hooks"]""",
+                panels = "[]",
+                settings = "[]",
+                main = main,
+            ),
+        ).getOrThrow()
+        assertNull(info.error)
+        val h1 = manager.collectBeforeRequest("""{"userText":"a"}""")
+        val h2 = manager.collectBeforeRequest("""{"userText":"b"}""")
+        assertEquals("HOOK#1:a", h1)
+        assertEquals("HOOK#2:b", h2)
+        // 工具调用使用同一常驻作用域
+        assertEquals("count=3", manager.executeTool("plugin_com_aict_stateful_count", "{}").getOrThrow())
+        // 并发调用经插件独占线程串行执行：计数不丢、不重复
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val futures = (1..8).map { pool.submit<String> { manager.executeTool("plugin_com_aict_stateful_count", "{}").getOrThrow() } }
+            val values = futures.map { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            assertEquals("每个调用都应递增一次且串行", (4..11).map { "count=$it" }.toSet(), values.toSet())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

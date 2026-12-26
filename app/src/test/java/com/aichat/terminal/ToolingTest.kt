@@ -95,11 +95,20 @@ class ToolingTest {
             toolViewAssets = false,
             toolRunJs = false,
             toolAskUser = false,
+            toolRecallContext = false,
         )
         assertTrue(names(none, vision, false).isEmpty())
         // 仅关闭 ask_user：其它工具照常，ask_user 不出现
         val noAsk = AppSettings(toolAskUser = false)
         assertFalse("ask_user" in names(noAsk, vision, true))
+        // 历史上下文回看默认提供，可单独关闭；并加入 run_js SDK 可用名单
+        assertTrue(Tooling.RECALL_CONTEXT in names(AppSettings(searchMode = SearchMode.OFF), vision, false))
+        val noRecall = AppSettings(searchMode = SearchMode.OFF, toolRecallContext = false)
+        assertFalse(Tooling.RECALL_CONTEXT in names(noRecall, vision, false))
+        assertFalse(Tooling.RECALL_CONTEXT in Tooling.sdkToolNames(noRecall, vision, false))
+        assertTrue(Tooling.RECALL_CONTEXT in Tooling.sdkToolNames(AppSettings(searchMode = SearchMode.OFF), vision, false))
+        val guidanceAll = Tooling.guidance(Tooling.specs(AppSettings(searchMode = SearchMode.OFF), vision, false))
+        assertTrue(guidanceAll.contains("recall_context"))
     }
 
     @Test

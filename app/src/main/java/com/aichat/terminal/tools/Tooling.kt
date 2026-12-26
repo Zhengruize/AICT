@@ -29,6 +29,7 @@ object Tooling {
     const val VIEW_ASSETS = "view-assets"
     const val RUN_JS = "run_js"
     const val ASK_USER = "ask_user"
+    const val RECALL_CONTEXT = "recall_context"
 
     // 草稿工作流工具
     const val DRAFT = "draft"
@@ -62,6 +63,8 @@ object Tooling {
             }
             // 原生问用户工具：阻塞弹出应用内对话框（预设选项 + 自定义文本），等待用户回答后返回
             if (settings.toolAskUser) list.add(askUserSpec())
+            // 历史上下文回看：从本地原文按关键词检索片段（摘要压缩后仍能核对细节）
+            if (settings.toolRecallContext) list.add(recallContextSpec())
             // 插件注册的工具（仅在非“仅 JS”模式下直接下发给模型；在“仅 JS”模式只能经 run_js 内的 aict.call 调用）
             if (extraTools.isNotEmpty()) list.addAll(extraTools)
         }
@@ -95,6 +98,7 @@ object Tooling {
         if (settings.toolDrawChart) names.add(DRAW_CHART)
         if (settings.toolDrawFlow) names.add(DRAW_FLOW)
         if (settings.toolAskUser) names.add(ASK_USER)
+        if (settings.toolRecallContext) names.add(RECALL_CONTEXT)
         if (requireDraftMode && specs(settings, model, searchAvailable, requireDraftMode = requireDraftMode).isNotEmpty()) {
             names.addAll(WORKFLOW_TOOLS)
         }
@@ -113,6 +117,7 @@ object Tooling {
         ADD_ASSETS to "aict.addAssets({asset_id, above?, below?})",
         REPLY to "aict.reply()",
         ASK_USER to "aict.askUser({question, options?, allowCustom?, timeoutSeconds?, title?, placeholder?})（也可 aict.call(\"ask_user\", {...})；返回 JSON 文本，可 JSON.parse 后按 answered/answer 分支处理）",
+        RECALL_CONTEXT to "aict.recallContext({query, limit?})（从本地历史原文按关键词检索片段，返回文本）",
     )
 
     fun guidance(
@@ -154,6 +159,9 @@ object Tooling {
                 sb.append("需要根据回答走不同处理分支时，可在 run_js 内用 aict.askUser(...) 提问并在同一个脚本里直接分支，省去中间往返。")
             }
             sb.append("\n")
+        }
+        if (RECALL_CONTEXT in names) {
+            sb.append("- 当更早的对话已被摘要压缩，或需要核对本地历史原文里的细节（数值、结论、之前给出的方案）时，调用 recall_context 用关键词检索历史消息，只返回匹配片段，不会把全部旧历史放回上下文；当前上下文中已能看到的内容无需检索。\n")
         }
         if (RUN_JS in names) {
             sb.append("- run_js 是你的计算器：遇到复杂数值计算、大数/小数精度、幂与开方、统计汇总、日期换算、枚举验证、需要精确结果或心算没把握的问题时，优先调用 run_js 执行 JavaScript，不要靠心算硬想。代码里用 print() / console.log() 输出结果，或把结果写成最后一个表达式；可用 Math、JSON、BigInt、Date 等标准对象。单次计算最长 10 秒（等待用户回答期间不计时），不能访问网络/文件/Java，输出上限约 8000 字符。\n")
@@ -342,6 +350,25 @@ object Tooling {
                 }
             }
             put("required", buildJsonArray { add(JsonPrimitive("asset_id")) })
+        },
+    )
+
+    private fun recallContextSpec() = ToolSpec(
+        name = RECALL_CONTEXT,
+        description = "从当前会话的本地历史原文中按关键词检索片段（包括已被摘要压缩的更早对话、助手过程文字与工具结果）。当需要核对早期细节、数值、先前结论或用户早前提到的信息时使用；只返回匹配片段，不会把全部历史放回上下文。",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("query") {
+                    put("type", "string")
+                    put("description", "检索关键词（可多个词，用空格分隔；不区分大小写）")
+                }
+                putJsonObject("limit") {
+                    put("type", "integer")
+                    put("description", "最多返回多少条匹配消息（可选，1–10，默认 4）")
+                }
+            }
+            put("required", buildJsonArray { add(JsonPrimitive("query")) })
         },
     )
 

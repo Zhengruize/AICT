@@ -13,6 +13,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 internal data class DiscoveredTool(
     val id: String,
@@ -199,7 +208,22 @@ private fun JsonObject.strOf(key: String): String = this[key]?.let { el ->
     (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
 }.orEmpty()
 
-/** JS 插件运行时：每次调用重新在 Rhino 沙箱中执行入口脚本并分发到注册的处理函数。 */
+internal fun DiscoveryCollector.toRuntimeDiscovery(): RuntimeDiscovery = RuntimeDiscovery(
+    tools = tools.values.toList(),
+    providers = providers.values.toList(),
+    hooks = hooks.toList(),
+    protocols = protocols.values.toList(),
+    actions = actions.values.toList(),
+    themes = themes.values.toList(),
+    categories = categories.values.toList(),
+)
+
+/**
+ * JS 插件运行时：持有常驻引擎（单线程 + 持久作用域）。
+ * - 首次 describe 执行一次入口脚本并收集注册元数据；
+ * - 之后工具 / 钩子 / 面板 / 协议 / 动作 / 分类 / 事件调用复用同一作用域，顶层变量与函数跨调用保持；
+ * - 调用按提交顺序串行执行；超时后引擎自动重建作用域。
+ */
 internal class PluginJsRuntimeInstance(
     private val entryFile: File,
     private val host: RuntimeHost,
@@ -207,83 +231,90 @@ internal class PluginJsRuntimeInstance(
 ) : PluginRuntime {
     override val runtimeLabel = "JS"
 
-    private fun readScript(): Result<String> {
-        if (!entryFile.isFile) return Result.failure(IllegalStateException("找不到 JS 入口文件：${entryFile.name}"))
-        return runCatching { entryFile.readText(Charsets.UTF_8) }
+    private val lifecycle = Any()
+    private var engine: PluginJsEngine? = null
+
+    @Volatile
+    private var describeCollector: DiscoveryCollector? = null
+
+    private val bridge = PluginHostBridge { method, argsJson ->
+        when (method) {
+            "registerTool" -> {
+                describeCollector?.registerTool(argsJson)
+                "ok"
+            }
+            "registerProvider" -> {
+                describeCollector?.registerProvider(argsJson)
+                "ok"
+            }
+            "registerHook" -> {
+                val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
+                describeCollector?.registerHook(name)
+                "ok"
+            }
+            "registerProtocol" -> {
+                describeCollector?.registerProtocol(argsJson)
+                "ok"
+            }
+            "registerAction" -> {
+                describeCollector?.registerAction(argsJson)
+                "ok"
+            }
+            "registerTheme" -> {
+                describeCollector?.registerTheme(argsJson)
+                "ok"
+            }
+            "registerCategory" -> {
+                describeCollector?.registerCategory(argsJson)
+                "ok"
+            }
+            "getConfig" -> host.configJson()
+            "http" -> host.http(argsJson)
+            "storageGet" -> {
+                val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
+                val v = host.storageGet(key)
+                if (v == null) "null" else JsonPrimitive(v).toString()
+            }
+            "storageSet" -> {
+                val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
+                val key = obj?.strOf("key").orEmpty()
+                val value = obj?.strOf("value").orEmpty()
+                if (key.isNotEmpty()) host.storageSet(key, value)
+                "ok"
+            }
+            "storageRemove" -> {
+                val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
+                if (key.isNotEmpty()) host.storageRemove(key)
+                "ok"
+            }
+            "log" -> {
+                val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
+                host.log(msg)
+                "ok"
+            }
+            "notify" -> {
+                val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
+                host.notify(msg)
+                "ok"
+            }
+            "host" -> {
+                val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
+                val m = obj?.strOf("method").orEmpty()
+                val args = obj?.get("args")?.toString() ?: "{}"
+                if (m.isEmpty()) """{"ok":false,"error":"host 缺少 method"}""" else host.hostCall(m, args)
+            }
+            else -> """{"ok":false,"error":"未知宿主方法：$method"}"""
+        }
     }
 
-    private fun bridgeFor(mode: String, collector: DiscoveryCollector?, ops: RuntimeHost): PluginHostBridge {
-        return PluginHostBridge { method, argsJson ->
-            when (method) {
-                "registerTool" -> {
-                    if (mode == "describe") collector?.registerTool(argsJson)
-                    "ok"
-                }
-                "registerProvider" -> {
-                    if (mode == "describe") collector?.registerProvider(argsJson)
-                    "ok"
-                }
-                "registerHook" -> {
-                    if (mode == "describe") {
-                        val name = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("name") }.getOrDefault("")
-                        collector?.registerHook(name)
-                    }
-                    "ok"
-                }
-                "registerProtocol" -> {
-                    if (mode == "describe") collector?.registerProtocol(argsJson)
-                    "ok"
-                }
-                "registerAction" -> {
-                    if (mode == "describe") collector?.registerAction(argsJson)
-                    "ok"
-                }
-                "registerTheme" -> {
-                    if (mode == "describe") collector?.registerTheme(argsJson)
-                    "ok"
-                }
-                "registerCategory" -> {
-                    if (mode == "describe") collector?.registerCategory(argsJson)
-                    "ok"
-                }
-                "getConfig" -> ops.configJson()
-                "http" -> ops.http(argsJson)
-                "storageGet" -> {
-                    val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
-                    val v = ops.storageGet(key)
-                    if (v == null) "null" else JsonPrimitive(v).toString()
-                }
-                "storageSet" -> {
-                    val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
-                    val key = obj?.strOf("key").orEmpty()
-                    val value = obj?.strOf("value").orEmpty()
-                    if (key.isNotEmpty()) ops.storageSet(key, value)
-                    "ok"
-                }
-                "storageRemove" -> {
-                    val key = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("key") }.getOrDefault("")
-                    if (key.isNotEmpty()) ops.storageRemove(key)
-                    "ok"
-                }
-                "log" -> {
-                    val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
-                    ops.log(msg)
-                    "ok"
-                }
-                "notify" -> {
-                    val msg = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject.strOf("message") }.getOrDefault("")
-                    ops.notify(msg)
-                    "ok"
-                }
-                "host" -> {
-                    val obj = runCatching { runtimeJson.parseToJsonElement(argsJson).jsonObject }.getOrNull()
-                    val m = obj?.strOf("method").orEmpty()
-                    val args = obj?.get("args")?.toString() ?: "{}"
-                    if (m.isEmpty()) """{"ok":false,"error":"host 缺少 method"}""" else ops.hostCall(m, args)
-                }
-                else -> """{"ok":false,"error":"未知宿主方法：$method"}"""
-            }
-        }
+    private fun engineOrNull(): Result<PluginJsEngine> = synchronized(lifecycle) {
+        engine?.let { return Result.success(it) }
+        if (!entryFile.isFile) return Result.failure(IllegalStateException("找不到 JS 入口文件：${entryFile.name}"))
+        val script = runCatching { entryFile.readText(Charsets.UTF_8) }.getOrElse { return Result.failure(it) }
+        val obj = if (allowJava) host.javaObjects() else emptyMap()
+        val created = runCatching { PluginJsEngine(script, allowJava, obj, bridge) }.getOrElse { return Result.failure(it) }
+        engine = created
+        Result.success(created)
     }
 
     private fun parseEnvelope(raw: String): Result<String> {
@@ -298,44 +329,29 @@ internal class PluginJsRuntimeInstance(
     }
 
     override fun describe(): Result<RuntimeDiscovery> {
-        val script = readScript().getOrElse { return Result.failure(it) }
         val collector = DiscoveryCollector()
-        return PluginJsRuntime.run(
-            script = script,
-            mode = "describe",
-            payloadJson = "{}",
-            bridge = bridgeFor("describe", collector, host),
-            timeoutMs = 8_000L,
-            allowJava = allowJava,
-            javaObjects = if (allowJava) host.javaObjects() else emptyMap(),
-        ).map {
-            RuntimeDiscovery(
-                tools = collector.tools.values.toList(),
-                providers = collector.providers.values.toList(),
-                hooks = collector.hooks.toList(),
-                protocols = collector.protocols.values.toList(),
-                actions = collector.actions.values.toList(),
-                themes = collector.themes.values.toList(),
-                categories = collector.categories.values.toList(),
+        describeCollector = collector
+        val res = try {
+            engineOrNull().fold(
+                onSuccess = { it.call("describe", "{}", 8_000L) },
+                onFailure = { Result.failure(it) },
             )
+        } finally {
+            describeCollector = null
         }
+        return res.map { collector.toRuntimeDiscovery() }
     }
 
-    private fun invoke(mode: String, payloadJson: String, timeoutMs: Long = 25_000L): Result<String> {
-        val script = readScript().getOrElse { return Result.failure(it) }
-        return PluginJsRuntime.run(
-            script = script,
-            mode = mode,
-            payloadJson = payloadJson,
-            bridge = bridgeFor(mode, null, host),
-            timeoutMs = timeoutMs,
-            allowJava = allowJava,
-            javaObjects = if (allowJava) host.javaObjects() else emptyMap(),
-        ).fold(
-            onSuccess = { raw -> parseEnvelope(raw) },
+    private fun invoke(mode: String, payloadJson: String, timeoutMs: Long = 25_000L): Result<String> =
+        engineOrNull().fold(
+            onSuccess = { e ->
+                e.call(mode, payloadJson, timeoutMs).fold(
+                    onSuccess = { raw -> parseEnvelope(raw) },
+                    onFailure = { Result.failure(it) },
+                )
+            },
             onFailure = { Result.failure(it) },
         )
-    }
 
     override fun invokeTool(toolId: String, argsJson: String): Result<String> {
         val argsEl = runCatching { runtimeJson.parseToJsonElement(argsJson) }.getOrDefault(JsonObject(emptyMap()))
@@ -398,10 +414,18 @@ internal class PluginJsRuntimeInstance(
         return invoke("category", payload, timeoutMs = 60_000L)
     }
 
-    override fun close() = Unit
+    override fun close() {
+        val old = synchronized(lifecycle) {
+            engine.also { engine = null }
+        }
+        runCatching { old?.close() }
+    }
 }
 
-/** DEX 插件运行时：DexClassLoader 加载 classes.dex，通过 AictDexPlugin 接口调用插件。 */
+/**
+ * DEX 插件运行时：DexClassLoader 加载 classes.dex，通过 AictDexPlugin 接口调用插件。
+ * 所有调用在插件专属单线程执行器上串行执行，并带超时保护（超时后隔离旧工作线程并重置插件实例）。
+ */
 internal class PluginDexRuntimeInstance(
     private val dir: File,
     private val manifest: PluginManifest,
@@ -409,10 +433,16 @@ internal class PluginDexRuntimeInstance(
 ) : PluginRuntime {
     override val runtimeLabel = "DEX"
 
-    private val lock = Any()
-    private var loader: DexClassLoader? = null
-    private var instance: AictDexPlugin? = null
-    private var collector: DiscoveryCollector? = null
+    private class WorkerState {
+        var loader: DexClassLoader? = null
+        var instance: AictDexPlugin? = null
+        var collector: DiscoveryCollector? = null
+    }
+
+    private val lifecycle = Any()
+    private var generation = AtomicInteger(0)
+    private var executor: ExecutorService? = null
+    private var worker: WorkerState? = null
 
     private class HostAdapter(
         private val collector: DiscoveryCollector,
@@ -435,90 +465,122 @@ internal class PluginDexRuntimeInstance(
         override fun registerCategory(metaJson: String) = collector.registerCategory(metaJson)
     }
 
-    private fun ensureRegisteredLocked(): Pair<AictDexPlugin, DiscoveryCollector> {
-        if (instance == null) {
+    private fun ensureRegistered(ws: WorkerState): Pair<AictDexPlugin, DiscoveryCollector> {
+        var plugin = ws.instance
+        if (plugin == null) {
             val dex = File(dir, "classes.dex")
             if (!dex.isFile) throw IllegalStateException("DEX 插件缺少 classes.dex")
             if (manifest.entry.isBlank()) throw IllegalStateException("plugin.json 缺少 entry 类名")
             val optDir = File(dir, ".odex").apply { mkdirs() }
             val cl = DexClassLoader(dir.absolutePath, optDir.absolutePath, null, AictDexPlugin::class.java.classLoader)
             val obj = cl.loadClass(manifest.entry).getDeclaredConstructor().newInstance()
-            val plugin = obj as? AictDexPlugin
+            plugin = obj as? AictDexPlugin
                 ?: throw IllegalStateException("入口类 ${manifest.entry} 未实现 AictDexPlugin 接口")
-            loader = cl
-            instance = plugin
+            ws.loader = cl
+            ws.instance = plugin
         }
-        val plugin = instance!!
-        val col = collector ?: DiscoveryCollector().also { c ->
-            plugin.onRegister(HostAdapter(c, host))
-            collector = c
+        val p = plugin!!
+        val col = ws.collector ?: DiscoveryCollector().also { c ->
+            p.onRegister(HostAdapter(c, host))
+            ws.collector = c
         }
-        return plugin to col
+        return p to col
     }
 
-    override fun describe(): Result<RuntimeDiscovery> = synchronized(lock) {
-        runCatching {
-            val (_, col) = ensureRegisteredLocked()
-            RuntimeDiscovery(
-                tools = col.tools.values.toList(),
-                providers = col.providers.values.toList(),
-                hooks = col.hooks.toList(),
-                protocols = col.protocols.values.toList(),
-                actions = col.actions.values.toList(),
-                themes = col.themes.values.toList(),
-                categories = col.categories.values.toList(),
-            )
+    private fun <T> withWorker(timeoutMs: Long, block: (AictDexPlugin, DiscoveryCollector) -> T): Result<T> {
+        val pair = synchronized(lifecycle) {
+            if (executor == null || worker == null) {
+                val ws = WorkerState()
+                val gen = generation.incrementAndGet()
+                executor = Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "aict-plugin-dex-$gen").apply { isDaemon = true }
+                }
+                worker = ws
+            }
+            executor!! to worker!!
+        }
+        val (exec, ws) = pair
+        val future = try {
+            exec.submit(Callable<T> {
+                val (p, c) = ensureRegistered(ws)
+                block(p, c)
+            })
+        } catch (e: RejectedExecutionException) {
+            return Result.failure(IllegalStateException("插件运行时已关闭"))
+        }
+        val effective = timeoutMs.coerceIn(500L, 120_000L)
+        return try {
+            Result.success(future.get(effective, TimeUnit.MILLISECONDS))
+        } catch (e: TimeoutException) {
+            future.cancel(true)
+            synchronized(lifecycle) {
+                if (worker === ws) {
+                    executor?.let { runCatching { it.shutdownNow() } }
+                    executor = null
+                    worker = null
+                }
+            }
+            Result.failure(IllegalStateException("插件 DEX 执行超时（超过 ${effective / 1000.0} 秒）"))
+        } catch (e: ExecutionException) {
+            val cause = e.cause ?: e
+            Result.failure(IllegalStateException(cause.message ?: cause.javaClass.simpleName))
+        } catch (e: CancellationException) {
+            Result.failure(IllegalStateException("插件调用已取消"))
+        } catch (e: InterruptedException) {
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            Result.failure(IllegalStateException("插件调用被取消"))
         }
     }
 
-    override fun invokeTool(toolId: String, argsJson: String): Result<String> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
-            plugin.onInvoke("tool", toolId, argsJson.ifBlank { "{}" }) ?: ""
-        }
-    }
+    override fun describe(): Result<RuntimeDiscovery> =
+        withWorker(15_000L) { _, c -> c.toRuntimeDiscovery() }
 
-    override fun invokeHook(name: String, ctxJson: String): Result<String?> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
+    override fun invokeTool(toolId: String, argsJson: String): Result<String> =
+        withWorker(30_000L) { plugin, _ -> plugin.onInvoke("tool", toolId, argsJson.ifBlank { "{}" }) ?: "" }
+
+    override fun invokeHook(name: String, ctxJson: String): Result<String?> =
+        withWorker(15_000L) { plugin, _ ->
             val raw = plugin.onInvoke("hook", name, ctxJson.ifBlank { "{}" })
             if (raw.isNullOrBlank() || raw == "null") null else raw
         }
-    }
 
-    override fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
+    override fun invokePanel(panelId: String, action: String, dataJson: String): Result<String?> =
+        withWorker(25_000L) { plugin, _ ->
             val raw = plugin.onInvoke("panel", "$panelId/$action", dataJson.ifBlank { "{}" })
             if (raw.isNullOrBlank() || raw == "null") null else raw
         }
-    }
 
-    override fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
+    override fun invokeProtocol(protocolId: String, action: String, dataJson: String): Result<String> =
+        withWorker(45_000L) { plugin, _ ->
             plugin.onInvoke("protocol", "$protocolId/$action", dataJson.ifBlank { "{}" }) ?: ""
         }
-    }
 
-    override fun invokeAction(actionId: String, ctxJson: String): Result<String> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
+    override fun invokeAction(actionId: String, ctxJson: String): Result<String> =
+        withWorker(60_000L) { plugin, _ ->
             plugin.onInvoke("action", actionId, ctxJson.ifBlank { "{}" }) ?: ""
         }
-    }
 
-    override fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String> = synchronized(lock) {
-        runCatching {
-            val (plugin, _) = ensureRegisteredLocked()
+    override fun invokeCategory(categoryId: String, entryId: String, dataJson: String): Result<String> =
+        withWorker(60_000L) { plugin, _ ->
             plugin.onInvoke("category", "$categoryId/$entryId", dataJson.ifBlank { "{}" }) ?: ""
         }
-    }
 
-    override fun close() = synchronized(lock) {
-        runCatching { instance?.onUnload() }
-        instance = null
-        loader = null
-        collector = null
+    override fun close() {
+        val oldExec: ExecutorService?
+        val oldWorker: WorkerState?
+        synchronized(lifecycle) {
+            oldExec = executor
+            oldWorker = worker
+            executor = null
+            worker = null
+        }
+        if (oldExec != null) {
+            runCatching {
+                val f = oldExec.submit { runCatching { oldWorker?.instance?.onUnload() } }
+                f.get(1_500, TimeUnit.MILLISECONDS)
+            }
+            runCatching { oldExec.shutdownNow() }
+        }
     }
 }

@@ -9,11 +9,13 @@ import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
 import org.mozilla.javascript.Undefined
 import org.mozilla.javascript.WrapFactory
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -22,27 +24,34 @@ fun interface PluginHostBridge {
     fun call(method: String, argsJson: String): String
 }
 
+private class JsTimeoutError(message: String) : Error(message)
+
 /**
- * 插件 JavaScript 运行时（Rhino 解释模式）。
+ * 插件 JavaScript 引擎（Rhino 解释模式）——每个插件一个常驻作用域 + 独占单线程串行队列。
  *
- * - 默认沙箱模式：禁止 Java 类访问，只暴露宿主注入的 AICT API（兼容别名 Aict）。
- * - `allowJava = true`（插件声明 `java` 权限或 `*` 且用户未关闭）：移除 ClassShutter 与 WrapFactory 限制，
- *   脚本可直接使用 `java` / `Packages` / `__aict_app` / `__aict_android_context` 等 Java 对象；
- *   指令计数超时仍然生效，但阻塞式 Java 调用无法被中断。
- *
- * 每次调用都会重新执行插件脚本：describe 只收集注册元数据，tool/hook/panel/protocol/action 模式调用对应处理函数。
+ * - 顶层脚本只在首次初始化时执行一次（以 describe 模式注册元数据），顶层变量/函数在后续调用间保持；
+ *   不再每次调用重新执行 main.js（跨调用状态不再只能依赖 storage）。
+ * - 同一插件的工具 / 钩子 / 面板 / 协议 / 事件调用在独占线程上按提交顺序串行执行；不同插件互不阻塞。
+ * - 默认沙箱模式：禁止 Java 类访问（ClassShutter + WrapFactory），只暴露宿主注入的 AICT API（兼容别名 Aict）。
+ * - `allowJava = true`（声明 java 权限且未被关闭）：移除 ClassShutter 与 WrapFactory 限制，
+ *   可直接使用 `java` / `Packages` / 注入的宿主对象；指令计数超时仍生效，但阻塞式 Java 调用无法中断。
+ * - 超时：按墙钟计时，阻塞在宿主调用（如 ui.ask 等待用户回答）期间暂停计时；超时后废弃并重置作用域，
+ *   下一次调用重新初始化（顶层状态丢失）。
+ * - 可重入：若插件在宿主回调（如 tools.call）里又调用自己，会使用独立的临时引擎执行，避免与自身串行队列互等。
  */
-object PluginJsRuntime {
-    private const val MAX_SCRIPT_CHARS = 400_000
-    private const val INSTRUCTION_CHECK_INTERVAL = 10_000
+internal class PluginJsEngine(
+    private val script: String,
+    private val allowJava: Boolean = false,
+    private val javaObjects: Map<String, Any> = emptyMap(),
+    private val bridge: PluginHostBridge,
+) : AutoCloseable {
+    companion object {
+        private const val MAX_SCRIPT_CHARS = 400_000
+        private const val INSTRUCTION_CHECK_INTERVAL = 10_000
+    }
 
-    private class JsTimeoutError(message: String) : Error(message)
-
-    /**
-     * JS 执行超时控制：普通执行按墙钟计时；阻塞在宿主调用（例如 ui.ask 等待用户回答）期间暂停计时，
-     * 调用返回后重新给予完整执行预算，避免用户思考时间耗尽 JS 超时。
-     */
-    private class ExecutionControl(private val timeoutMs: Long) {
+    /** JS 执行超时控制：普通执行按墙钟计时；阻塞在宿主调用期间暂停计时，返回后重新给予完整执行预算。 */
+    private class ExecutionControl(val timeoutMs: Long) {
         val deadline = AtomicLong(System.currentTimeMillis() + timeoutMs)
         val hostBusy = AtomicInteger(0)
 
@@ -62,32 +71,91 @@ object PluginJsRuntime {
         }
     }
 
-    fun run(
-        script: String,
-        mode: String,
-        payloadJson: String,
-        bridge: PluginHostBridge,
-        timeoutMs: Long = 20_000L,
-        allowJava: Boolean = false,
-        javaObjects: Map<String, Any> = emptyMap(),
-    ): Result<String> {
+    private class SessionState(val generation: Int) {
+        val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "aict-plugin-js-$generation").apply { isDaemon = true }
+        }
+        /** 常驻作用域：仅在 executor 线程读写 */
+        var scope: Scriptable? = null
+    }
+
+    init {
         if (script.length > MAX_SCRIPT_CHARS) {
-            return Result.failure(IllegalArgumentException("插件脚本过长（${script.length} 字符），上限 $MAX_SCRIPT_CHARS"))
+            throw IllegalArgumentException("插件脚本过长（${script.length} 字符），上限 $MAX_SCRIPT_CHARS")
+        }
+    }
+
+    private val lifecycle = Any()
+    private var generationSeq = AtomicInteger(0)
+
+    @Volatile
+    private var state: SessionState? = null
+
+    @Volatile
+    private var closed = false
+
+    /** 当前线程正在执行的超时控制（同引擎可重入判定 + 宿主调用暂停计时） */
+    private val currentControl = ThreadLocal<ExecutionControl?>()
+
+    private val factory = object : ContextFactory() {
+        override fun hasFeature(cx: Context, featureIndex: Int): Boolean = when (featureIndex) {
+            Context.FEATURE_E4X -> false
+            // 不启用 FEATURE_ENHANCED_JAVA_ACCESS：普通 Java 互操作即可访问公开类/方法，
+            // 增强模式会在 JDK 强封装下反射访问 java.lang 私有成员而报错。
+            Context.FEATURE_ENHANCED_JAVA_ACCESS -> false
+            else -> super.hasFeature(cx, featureIndex)
+        }
+
+        override fun makeContext(): Context {
+            val cx = super.makeContext()
+            cx.optimizationLevel = -1
+            cx.languageVersion = Context.VERSION_ES6
+            cx.instructionObserverThreshold = INSTRUCTION_CHECK_INTERVAL
+            if (!allowJava) {
+                cx.setClassShutter(ClassShutter { false })
+                cx.wrapFactory = SandboxWrapFactory()
+            }
+            return cx
+        }
+
+        override fun observeInstructionCount(cx: Context, instructionCount: Int) {
+            val control = currentControl.get() ?: return
+            if (control.expired()) {
+                throw JsTimeoutError("插件 JS 执行超时（超过 ${control.timeoutMs / 1000.0} 秒）")
+            }
+        }
+    }
+
+    fun call(mode: String, payloadJson: String, timeoutMs: Long = 20_000L): Result<String> {
+        if (closed) return Result.failure(IllegalStateException("插件运行时已关闭"))
+        // 同一引擎重入（插件经宿主回调再次调用自己的工具/处理器）：用临时独立引擎，避免单线程导致自锁
+        if (currentControl.get() != null) {
+            val tmp = PluginJsEngine(script, allowJava, javaObjects, bridge)
+            return try {
+                tmp.call(mode, payloadJson, timeoutMs)
+            } finally {
+                tmp.close()
+            }
         }
         val effectiveTimeout = timeoutMs.coerceIn(500L, 120_000L)
         val control = ExecutionControl(effectiveTimeout)
-        val timedBridge = PluginHostBridge { method, argsJson ->
-            control.enterHost()
-            try {
-                bridge.call(method, argsJson)
-            } finally {
-                control.exitHost()
+        val st = synchronized(lifecycle) {
+            if (closed) return Result.failure(IllegalStateException("插件运行时已关闭"))
+            state ?: SessionState(generationSeq.incrementAndGet()).also { state = it }
+        }
+        val future = try {
+            st.executor.submit<String> {
+                currentControl.set(control)
+                try {
+                    execute(st, mode, payloadJson)
+                } finally {
+                    currentControl.set(null)
+                }
             }
+        } catch (e: RejectedExecutionException) {
+            resetState(st)
+            return Result.failure(IllegalStateException("插件运行时已关闭"))
         }
-        val executor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "aict-plugin-js").apply { isDaemon = true }
-        }
-        val future = executor.submit<String> { execute(script, mode, payloadJson, timedBridge, effectiveTimeout, allowJava, javaObjects, control) }
         return try {
             var done: Result<String>? = null
             while (done == null) {
@@ -96,6 +164,7 @@ object PluginJsRuntime {
                 } catch (e: TimeoutException) {
                     if (control.expired()) {
                         future.cancel(true)
+                        resetState(st)
                         done = Result.failure(IllegalStateException("插件 JS 执行超时（超过 ${effectiveTimeout / 1000.0} 秒）"))
                     }
                 }
@@ -103,120 +172,113 @@ object PluginJsRuntime {
             done
         } catch (e: ExecutionException) {
             val cause = e.cause ?: e
-            val message = if (cause is JsTimeoutError) cause.message ?: "插件 JS 执行超时" else formatError(cause)
-            Result.failure(IllegalStateException(message))
+            if (cause is JsTimeoutError) {
+                resetState(st)
+                Result.failure(IllegalStateException(cause.message ?: "插件 JS 执行超时"))
+            } else {
+                Result.failure(IllegalStateException(formatError(cause)))
+            }
+        } catch (e: CancellationException) {
+            Result.failure(IllegalStateException("插件调用已取消"))
         } catch (e: InterruptedException) {
             future.cancel(true)
             Thread.currentThread().interrupt()
             Result.failure(IllegalStateException("插件 JS 执行被取消"))
-        } finally {
-            executor.shutdownNow()
         }
     }
 
-    private fun execute(
-        script: String,
-        mode: String,
-        payloadJson: String,
-        bridge: PluginHostBridge,
-        timeoutMs: Long,
-        allowJava: Boolean,
-        javaObjects: Map<String, Any>,
-        control: ExecutionControl,
-    ): String {
-        val timedOut = AtomicBoolean(false)
-        val factory = object : ContextFactory() {
-            override fun hasFeature(cx: Context, featureIndex: Int): Boolean = when (featureIndex) {
-                Context.FEATURE_E4X -> false
-                // 不启用 FEATURE_ENHANCED_JAVA_ACCESS：普通 Java 互操作即可访问公开类/方法，
-                // 增强模式会在 JDK 强封装下反射访问 java.lang 私有成员而报错。
-                Context.FEATURE_ENHANCED_JAVA_ACCESS -> false
-                else -> super.hasFeature(cx, featureIndex)
-            }
+    private fun resetState(st: SessionState) {
+        synchronized(lifecycle) {
+            if (state === st) state = null
+        }
+        runCatching { st.executor.shutdownNow() }
+    }
 
-            override fun makeContext(): Context {
-                val cx = super.makeContext()
-                cx.optimizationLevel = -1
-                cx.languageVersion = Context.VERSION_ES6
-                cx.instructionObserverThreshold = INSTRUCTION_CHECK_INTERVAL
-                if (!allowJava) {
-                    cx.setClassShutter(ClassShutter { false })
-                    cx.wrapFactory = SandboxWrapFactory()
-                }
-                return cx
-            }
+    override fun close() {
+        val old = synchronized(lifecycle) {
+            closed = true
+            state.also { state = null }
+        }
+        old?.let { runCatching { it.executor.shutdownNow() } }
+    }
 
-            override fun observeInstructionCount(cx: Context, instructionCount: Int) {
-                if (control.expired()) {
-                    timedOut.set(true)
-                    throw JsTimeoutError("插件 JS 执行超时（超过 ${timeoutMs / 1000.0} 秒）")
-                }
+    private fun execute(st: SessionState, mode: String, payloadJson: String): String {
+        val cx = factory.enterContext()
+        try {
+            var scope = st.scope
+            if (scope == null) {
+                val fresh = cx.initStandardObjects()
+                installBaseGlobals(cx, fresh)
+                setCallGlobals(cx, fresh, "describe", "{}")
+                cx.evaluateString(fresh, PRELUDE, "aict_plugin_prelude.js", 1, null)
+                cx.evaluateString(fresh, script, "plugin_entry.js", 1, null)
+                cx.evaluateString(fresh, DISPATCH, "aict_plugin_dispatch.js", 1, null)
+                st.scope = fresh
+                scope = fresh
+            }
+            setCallGlobals(cx, scope, mode, payloadJson)
+            val result = cx.evaluateString(scope, DISPATCH, "aict_plugin_dispatch.js", 1, null)
+            return Context.toString(result)
+        } finally {
+            runCatching { Context.exit() }
+        }
+    }
+
+    /** 只安装一次的基础全局对象：控制台空实现、宿主桥、沙箱清理、可选的 Java 对象。 */
+    private fun installBaseGlobals(cx: Context, scope: Scriptable) {
+        if (!allowJava) {
+            for (name in listOf(
+                "quit", "version", "load", "loadClass", "readFile", "readUrl",
+                "runCommand", "spawn", "sync", "help", "exec", "print",
+                "Packages", "java", "javax", "org", "com", "edu", "net",
+                "JavaAdapter", "importPackage", "importClass", "getClass",
+            )) {
+                runCatching { scope.delete(name) }
             }
         }
-        var cx: Context? = null
-        try {
-            cx = factory.enterContext()
-            val scope = cx.initStandardObjects()
-            if (!allowJava) {
-                for (name in listOf(
-                    "quit", "version", "load", "loadClass", "readFile", "readUrl",
-                    "runCommand", "spawn", "sync", "help", "exec", "print",
-                    "Packages", "java", "javax", "org", "com", "edu", "net",
-                    "JavaAdapter", "importPackage", "importClass", "getClass",
-                )) {
-                    runCatching { scope.delete(name) }
-                }
-            } else {
-                for ((name, obj) in javaObjects) {
-                    runCatching {
-                        ScriptableObject.putProperty(scope, name, Context.javaToJS(obj, scope))
-                    }
-                }
-            }
-            val console = cx.newObject(scope)
-            for (m in listOf("log", "info", "warn", "error")) {
-                ScriptableObject.putProperty(
-                    console,
-                    m,
-                    object : BaseFunction() {
-                        override fun call(cx: Context, scope: Scriptable, thisObj: Scriptable?, args: Array<out Any?>?): Any? =
-                            Undefined.instance
-                    },
-                )
-            }
-            ScriptableObject.putProperty(scope, "console", console)
-
+        val console = cx.newObject(scope)
+        for (m in listOf("log", "info", "warn", "error")) {
             ScriptableObject.putProperty(
-                scope,
-                "__aict_host",
+                console,
+                m,
                 object : BaseFunction() {
-                    override fun call(cx: Context, scope: Scriptable, thisObj: Scriptable?, args: Array<out Any?>?): Any? {
-                        val method = args?.getOrNull(0)?.let { Context.toString(it) } ?: ""
-                        val argsJson = args?.getOrNull(1)?.let { Context.toString(it) } ?: "{}"
-                        return runCatching { bridge.call(method, argsJson) }.getOrElse { e ->
+                    override fun call(cx: Context, scope: Scriptable, thisObj: Scriptable?, args: Array<out Any?>?): Any? =
+                        Undefined.instance
+                },
+            )
+        }
+        ScriptableObject.putProperty(scope, "console", console)
+        ScriptableObject.putProperty(
+            scope,
+            "__aict_host",
+            object : BaseFunction() {
+                override fun call(cx: Context, scope: Scriptable, thisObj: Scriptable?, args: Array<out Any?>?): Any? {
+                    val method = args?.getOrNull(0)?.let { Context.toString(it) } ?: ""
+                    val argsJson = args?.getOrNull(1)?.let { Context.toString(it) } ?: "{}"
+                    val control = currentControl.get()
+                    control?.enterHost()
+                    return try {
+                        runCatching { bridge.call(method, argsJson) }.getOrElse { e ->
                             val msg = org.mozilla.javascript.NativeJSON.stringify(
                                 cx, scope, e.message ?: e.javaClass.simpleName, null, null,
                             )
                             """{"ok":false,"error":$msg}"""
                         }
+                    } finally {
+                        control?.exitHost()
                     }
-                },
-            )
-            ScriptableObject.putProperty(scope, "__AICT_MODE", mode)
-            ScriptableObject.putProperty(scope, "__AICT_PAYLOAD", payloadJson)
+                }
+            },
+        )
+    }
 
-            cx.evaluateString(scope, PRELUDE, "aict_plugin_prelude.js", 1, null)
-            cx.evaluateString(scope, script, "plugin_entry.js", 1, null)
-            val result = cx.evaluateString(scope, DISPATCH, "aict_plugin_dispatch.js", 1, null)
-            if (timedOut.get()) throw JsTimeoutError("插件 JS 执行超时（超过 ${timeoutMs / 1000.0} 秒）")
-            return Context.toString(result)
-        } catch (e: Throwable) {
-            if (timedOut.get() || e is JsTimeoutError) {
-                throw JsTimeoutError("插件 JS 执行超时（超过 ${timeoutMs / 1000.0} 秒）")
+    private fun setCallGlobals(cx: Context, scope: Scriptable, mode: String, payloadJson: String) {
+        ScriptableObject.putProperty(scope, "__AICT_MODE", mode)
+        ScriptableObject.putProperty(scope, "__AICT_PAYLOAD", payloadJson)
+        if (allowJava) {
+            for ((name, obj) in javaObjects) {
+                runCatching { ScriptableObject.putProperty(scope, name, Context.javaToJS(obj, scope)) }
             }
-            throw e
-        } finally {
-            if (cx != null) runCatching { Context.exit() }
         }
     }
 
@@ -288,12 +350,12 @@ var AICT = (function () {
   function registerHook(name, fn) {
     name = String(name);
     if (typeof fn !== "function") { throw new Error("AICT.registerHook(" + name + ") 需要函数"); }
-    if (__AICT_MODE === "describe") { post("registerHook", { name: name }); return; }
+    if (__AICT_MODE === "describe") { post("registerHook", { name: name }); }
     hooks[name] = fn;
   }
   function registerPanelHandler(panelId, fn) {
     if (typeof fn !== "function") { throw new Error("AICT.registerPanelHandler 需要函数"); }
-    if (__AICT_MODE !== "describe") { panels[String(panelId)] = fn; }
+    panels[String(panelId)] = fn;
   }
   function registerProtocol(def) {
     if (!def || !def.id) { throw new Error("AICT.registerProtocol 需要 id"); }

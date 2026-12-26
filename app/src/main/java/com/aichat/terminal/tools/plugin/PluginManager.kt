@@ -55,6 +55,9 @@ class PluginManager(private val context: Context) {
 
         val TOOL_PREFIX = "plugin_"
 
+        /** 宿主版本（与 app/build.gradle.kts 的 versionName 同步；用于插件 minHostVersion 校验） */
+        const val HOST_VERSION = "5.1.0"
+
         /** 插件 id / 工具 id 等转成模型函数名安全字符。 */
         fun sanitizeName(raw: String): String = raw.replace(Regex("[^A-Za-z0-9]"), "_")
 
@@ -228,6 +231,20 @@ class PluginManager(private val context: Context) {
                 logs = logsSnapshot(id),
             )
         }
+        val constraintErr = hostCompatibilityError(manifest) ?: dependencyError(manifest, id)
+        if (constraintErr != null) {
+            appendLogLocked(id, "无法加载：$constraintErr")
+            return PluginInfo(
+                manifest = manifest,
+                enabled = true,
+                config = config,
+                installedAt = state.installedAt,
+                dirPath = dir.absolutePath,
+                grants = grants,
+                error = constraintErr,
+                logs = logsSnapshot(id),
+            )
+        }
         if (manifest.runtime == "dex" && !(grants.permissions["dex"] ?: manifest.defaultPermissionGranted("dex"))) {
             return PluginInfo(
                 manifest = manifest,
@@ -315,6 +332,30 @@ class PluginManager(private val context: Context) {
         )
     }
 
+    /** 宿主版本兼容校验：minHostVersion 超过当前宿主版本则拒绝/标记错误。 */
+    private fun hostCompatibilityError(m: PluginManifest): String? {
+        val min = m.minHostVersion.trim()
+        if (min.isEmpty()) return null
+        if (!Regex("^\\d+(\\.\\d+){0,2}$").matches(min)) return "minHostVersion 格式不合法：$min"
+        val host = HOST_VERSION
+        return if (compareVersions(host, min) < 0) "需要宿主版本 ≥ $min（当前 $host）" else null
+    }
+
+    /** 依赖校验：依赖插件必须已安装、启用且满足版本要求。 */
+    private fun dependencyError(m: PluginManifest, selfId: String): String? {
+        for (raw in m.dependencies) {
+            val dep = parsePluginDependency(raw) ?: return "dependencies 项格式不合法：$raw"
+            if (dep.id == selfId) return "dependencies 不能依赖自身"
+            val st = states.firstOrNull { it.id == dep.id } ?: return "缺少依赖插件 ${dep.id}（请先安装并启用）"
+            if (!st.enabled) return "依赖插件 ${dep.id} 已停用"
+            val dm = parseManifestFile(File(File(rootDir, dep.id), "plugin.json")) ?: return "依赖插件 ${dep.id} 的清单损坏"
+            if (dep.minVersion.isNotEmpty() && compareVersions(dm.version, dep.minVersion) < 0) {
+                return "依赖插件 ${dep.id} 版本过低（需要 ≥ ${dep.minVersion}，当前 ${dm.version}）"
+            }
+        }
+        return null
+    }
+
     private fun hookDescription(name: String): String = when (name) {
         "beforeRequest" -> "请求前：可追加/替换系统提示词，或合并模型参数"
         "beforeTool" -> "工具调用前：可改写参数，或跳过执行并直接返回结果"
@@ -324,6 +365,8 @@ class PluginManager(private val context: Context) {
         "onReply" -> "事件：最终答复发布后触发"
         "onSessionCreate" -> "事件：新建会话后触发"
         "onSessionDelete" -> "事件：删除会话后触发"
+        "onContextBuild" -> "事件：每次请求的上下文预算/瘦身/裁剪/摘要规划完成后触发（只读观察）"
+        "onError" -> "事件：模型请求失败、工具失败、上下文拦截、协议或 draft 工作流出错时触发（只读观察）"
         else -> "自定义事件/钩子（可通过 AICT.registerHook 监听）"
     }
 
@@ -496,6 +539,26 @@ class PluginManager(private val context: Context) {
             if (p.title.isBlank()) return Result.failure(IllegalArgumentException("面板 ${p.id} 缺少 title"))
             panels.add(p.copy(entry = rel))
         }
+        if (m.minHostVersion.isNotBlank()) {
+            val min = m.minHostVersion.trim()
+            if (!Regex("^\\d+(\\.\\d+){0,2}$").matches(min)) {
+                return Result.failure(IllegalArgumentException("minHostVersion 格式不合法：$min（应为 1 / 1.2 / 1.2.3）"))
+            }
+            val host = HOST_VERSION
+            if (compareVersions(host, min) < 0) {
+                return Result.failure(IllegalArgumentException("该插件要求宿主版本 ≥ $min（当前 $host），请先升级 AICT"))
+            }
+        }
+        if (m.dependencies.size > 30) return Result.failure(IllegalArgumentException("dependencies 过多"))
+        val depSeen = HashSet<String>()
+        for (raw in m.dependencies) {
+            val dep = parsePluginDependency(raw)
+                ?: return Result.failure(IllegalArgumentException("dependencies 项格式不合法：$raw（应为 插件id 或 插件id>=1.2.0）"))
+            if (dep.id == m.id.trim()) return Result.failure(IllegalArgumentException("dependencies 不能依赖自身"))
+            if (!depSeen.add(dep.id + ">=" + dep.minVersion)) {
+                return Result.failure(IllegalArgumentException("dependencies 重复：$raw"))
+            }
+        }
         return Result.success(
             m.copy(
                 id = m.id.trim(),
@@ -543,6 +606,7 @@ class PluginManager(private val context: Context) {
         val pkg = parsePackage(bytes).getOrElse { return Result.failure(it) }
         val manifest = pkg.manifest
         val id = manifest.id
+        dependencyError(manifest, id)?.let { return Result.failure(IllegalStateException(it)) }
         val dir = File(rootDir, id)
         val tmpDir = File(rootDir, ".tmp_${id}_${System.currentTimeMillis()}")
         runCatching {
@@ -618,6 +682,13 @@ class PluginManager(private val context: Context) {
     fun uninstall(pluginId: String): Result<Unit> = synchronized(lock) {
         ensureLoadedLocked()
         if (states.none { it.id == pluginId }) return Result.failure(IllegalArgumentException("插件不存在：$pluginId"))
+        val dependents = states.filter { it.id != pluginId }.filter { st ->
+            val m = infos[st.id]?.manifest ?: parseManifestFile(File(File(rootDir, st.id), "plugin.json"))
+            m?.dependencies?.any { parsePluginDependency(it)?.id == pluginId } == true
+        }.map { infos[it.id]?.manifest?.name ?: it.id }
+        if (dependents.isNotEmpty()) {
+            return Result.failure(IllegalStateException("无法卸载：${dependents.joinToString("、")} 依赖该插件，请先卸载或移除依赖"))
+        }
         runtimes.remove(pluginId)?.let { runCatching { it.close() } }
         states.removeAll { it.id == pluginId }
         infos.remove(pluginId)

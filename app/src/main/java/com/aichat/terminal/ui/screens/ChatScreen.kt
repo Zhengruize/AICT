@@ -466,13 +466,13 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                     }
                     // 会话级搜索模式与工具开关（搜索服务统一在「提供商 → 搜索」管理）
                     val enabledToolCount = listOf(
-                        session.toolRunJs, session.toolAskUser,
+                        session.toolRunJs, session.toolAskUser, session.toolRecallContext,
                         session.toolDrawSvg, session.toolDrawChart, session.toolDrawFlow, session.toolViewAssets,
                     ).count { it }
                     val toolSummary = when (enabledToolCount) {
                         0 -> "关闭"
-                        6 -> "全部"
-                        else -> "$enabledToolCount/6"
+                        7 -> "全部"
+                        else -> "$enabledToolCount/7"
                     }
                     val callMode = session.toolCallMode
                     // 插件注册的聊天栏动作按钮（仅显示已授权 ui 且功能项开启的 chat 动作）
@@ -631,6 +631,12 @@ fun ChatScreen(vm: AppViewModel, state: AppUiState, snackbarHostState: SnackbarH
                                     subtitle = "需要时弹出原生对话框向用户提问并等待回答（预设选项 + 自定义输入）",
                                     checked = session.toolAskUser,
                                     onToggle = { vm.updateCurrentSession { s -> s.copy(toolAskUser = !s.toolAskUser) } },
+                                )
+                                ToolMenuOption(
+                                    title = "历史上下文回看（recall_context）",
+                                    subtitle = "摘要压缩后仍可按关键词检索本地历史原文片段，核对早先细节",
+                                    checked = session.toolRecallContext,
+                                    onToggle = { vm.updateCurrentSession { s -> s.copy(toolRecallContext = !s.toolRecallContext) } },
                                 )
                                 ToolMenuOption(
                                     title = "运行 JS 计算（run_js）",

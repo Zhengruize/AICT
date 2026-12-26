@@ -26,6 +26,10 @@ data class PluginManifest(
     val settings: List<PluginSettingField> = emptyList(),
     /** 插件自带 HTML 面板（相对 zip 根目录的本地 HTML 文件） */
     val panels: List<PluginPanelDecl> = emptyList(),
+    /** 最低宿主版本（如 5.1.0）；宿主版本低于它时拒绝安装 */
+    val minHostVersion: String = "",
+    /** 依赖的其他插件：`插件id` 或 `插件id>=1.2.0`；安装与加载时校验 */
+    val dependencies: List<String> = emptyList(),
 )
 
 @Serializable
@@ -228,7 +232,7 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     "java" -> "允许 JS 直接访问 Java/Android 类与宿主对象（Rhino Java 互操作，等同任意代码执行）"
     "tools" -> "注册工具并允许模型 / run_js 调用插件工具；也允许使用 tools.call 能力"
     "providers" -> "注册提供商预设、执行自定义协议、读写提供商与 API Key"
-    "hooks" -> "执行 beforeRequest / beforeTool / afterTool / generateTitle 等钩子"
+    "hooks" -> "执行 beforeRequest / beforeTool / afterTool / generateTitle 与 onContextBuild / onError / 会话事件等钩子"
     "sessions" -> "列出、读取、创建、修改、删除会话与消息"
     "settings" -> "读取与修改应用设置（主题、默认模型、提示词等）"
     "search" -> "读写搜索服务配置与 Key、调用搜索"
@@ -240,8 +244,42 @@ fun pluginPermissionDesc(key: String): String = when (key) {
     else -> key
 }
 
-/** 待确认安装的插件包（UI 显示权限确认对话框期间暂存）。 */
-class PendingPluginInstall(val manifest: PluginManifest, val zipBytes: ByteArray)
+/** 待确认安装的插件包（UI 显示权限确认对话框期间暂存）；自动计算 zip 的 SHA-256 指纹供确认时展示。 */
+class PendingPluginInstall(
+    val manifest: PluginManifest,
+    val zipBytes: ByteArray,
+    val sha256: String = sha256Hex(zipBytes),
+)
+
+/** 字节数组的 SHA-256 十六进制指纹（用于插件包来源核对；暂不校验签名）。 */
+fun sha256Hex(bytes: ByteArray): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+
+/** 解析后的插件依赖：id 与可选最低版本（`id>=x.y.z` 或 `id@x.y.z`）。 */
+data class PluginDependency(val id: String, val minVersion: String = "")
+
+fun parsePluginDependency(raw: String): PluginDependency? {
+    val s = raw.trim()
+    if (s.isEmpty()) return null
+    val m = Regex("^([A-Za-z0-9][A-Za-z0-9._-]{1,63})(?:\\s*(?:>=|@)\\s*([0-9]+(?:\\.[0-9]+){0,2}))?$").matchEntire(s) ?: return null
+    return PluginDependency(m.groupValues[1], m.groupValues[2])
+}
+
+/** 比较点分版本号（忽略前缀 v 与非数字后缀）；返回 <0 / 0 / >0。 */
+fun compareVersions(a: String, b: String): Int {
+    fun numeric(raw: String): List<Int> = raw.trim().removePrefix("v").removePrefix("V")
+        .split('.', '-', '+')
+        .take(3)
+        .map { part -> Regex("^[0-9]+").find(part)?.value?.toIntOrNull() ?: 0 }
+    val x = numeric(a)
+    val y = numeric(b)
+    for (i in 0..2) {
+        val d = (x.getOrElse(i) { 0 }).compareTo(y.getOrElse(i) { 0 })
+        if (d != 0) return d
+    }
+    return 0
+}
 
 /** 插件声明的权限 -> 给用户看的说明。 */
 fun pluginPermissionLabel(raw: String): String {

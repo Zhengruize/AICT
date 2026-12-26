@@ -312,6 +312,17 @@ fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Un
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(
+                    "包指纹 SHA-256：${pending.sha256.chunked(16).joinToString(" ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (m.minHostVersion.isNotBlank()) {
+                    Text("最低宿主版本：≥ ${m.minHostVersion}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (m.dependencies.isNotEmpty()) {
+                    Text("依赖插件：${m.dependencies.joinToString("、")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (m.description.isNotBlank()) {
                     Text(m.description, style = MaterialTheme.typography.bodySmall)
                 }
@@ -336,6 +347,10 @@ fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Un
                 if (m.panels.isNotEmpty()) {
                     Text("面板：${m.panels.joinToString("、") { it.title }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                val javaRisk = m.permissions.any {
+                    val k = it.substringBefore(':').trim().lowercase()
+                    k == "java" || k == "*"
+                }
                 if (dex) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -349,9 +364,22 @@ fun PluginInstallConfirmDialog(pending: PendingPluginInstall, onCancel: () -> Un
                             modifier = Modifier.padding(10.dp),
                         )
                     }
+                } else if (javaRisk) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "高风险：该插件声明了 Java 互操作权限。开启后 JavaScript 可调用应用进程内任意 Java / Android 类与宿主对象，等同任意代码执行，可绕过沙箱、网络白名单与权限矩阵。仅安装你完全信任的插件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
                 } else {
                     Text(
-                        "JS 插件在无 Java 访问的 Rhino 沙箱内执行，网络请求仅限上面声明的白名单域名；插件仍可能读取你配置给它的信息和插件自己的存储。",
+                        "JS 插件在无 Java 访问的 Rhino 沙箱内执行：网络请求受 network 权限与 networkDomains 约束（networkDomains 为空表示不限制域名，未授予 network 权限则禁止联网）；插件仍可能读取你配置给它的信息和插件自己的存储。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -429,6 +457,20 @@ fun PluginDetailScreen(vm: AppViewModel, state: AppUiState, pluginId: String, sn
                     }
                     if (m.description.isNotBlank()) {
                         Text(m.description, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (m.minHostVersion.isNotBlank()) {
+                        Text(
+                            "最低宿主版本：≥ ${m.minHostVersion}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (m.dependencies.isNotEmpty()) {
+                        Text(
+                            "依赖插件：${m.dependencies.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     if (info.error != null) {
                         Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp)) {

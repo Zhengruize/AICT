@@ -176,6 +176,8 @@ data class ChatSession(
     val toolRunJs: Boolean = true,
     /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
     val toolAskUser: Boolean = true,
+    /** 会话级工具开关：历史上下文回看 recall_context（从本地原文按关键词检索片段） */
+    val toolRecallContext: Boolean = true,
     /** 会话级工具调用方式：两者皆允许 / 仅 JS（run_js 内 SDK）/ 仅一般调用 */
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     /** 是否要求最终答复必须走 draft → reply 工作流（默认勾选；关闭时普通文本直接作为答复） */
@@ -239,6 +241,8 @@ data class AppSettings(
     val toolRunJs: Boolean = true,
     /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
     val toolAskUser: Boolean = true,
+    /** 会话级工具开关：历史上下文回看 recall_context */
+    val toolRecallContext: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     /** 首次提问后由 AI 自动生成会话标题 */
     val aiGenerateTitle: Boolean = true,
@@ -397,6 +401,8 @@ data class ExportSession(
     val toolRunJs: Boolean = true,
     /** 会话级工具开关：原生问用户工具 ask_user（阻塞式对话框，预设选项 + 自定义文本） */
     val toolAskUser: Boolean = true,
+    /** 会话级工具开关：历史上下文回看 recall_context */
+    val toolRecallContext: Boolean = true,
     val toolCallMode: ToolCallMode = ToolCallMode.BOTH,
     val requireDraftMode: Boolean = true,
     val contextSummary: ContextSummary? = null,
