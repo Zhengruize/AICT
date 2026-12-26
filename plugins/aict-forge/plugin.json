@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "com.aict.forge",
+  "name": "插件工坊",
+  "version": "1.0.0",
+  "author": "AICT",
+  "description": "让 AICT 自己给自己开发插件：初始化项目、读写文件、校验清单与脚本、纯 JS 打包 zip，并通过 plugins.install 唤起安装确认对话框完成自举闭环。",
+  "runtime": "js",
+  "entry": "main.js",
+  "permissions": ["tools", "filesystem", "hooks", "ui", "plugins"],
+  "networkDomains": [],
+  "settings": [
+    { "key": "autoHint", "label": "自动注入开发指引", "type": "switch", "default": "true", "description": "用户提到开发/修改插件的请求时，在系统提示词末尾追加一段插件工坊使用流程" },
+    { "key": "defaultAuthor", "label": "默认作者", "type": "text", "default": "AICT 工坊", "placeholder": "写入 plugin.json 的 author 字段" }
+  ]
+}

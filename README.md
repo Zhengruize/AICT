@@ -126,6 +126,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **钩子/核心覆盖**：`beforeRequest` 支持追加或完全替换系统提示词并合并模型 `params`；新增 `beforeTool`（改写参数或 `skip:true` 直接替换结果，可拦截/替换任意内置工具）、`generateTitle`（无需 API Key 接管标题生成）；事件钩子 `onUserMessage` / `onReply` / `onSessionCreate` / `onSessionDelete`
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
+- **插件工坊（`com.aict.forge`）**：独立插件，源码与安装包位于 [`plugins/aict-forge/`](plugins/aict-forge/)（`plugin.json` / `main.js` / `com.aict.forge-1.0.0.zip`），可让模型在应用内初始化项目、写源码、校验、打包 zip 并调用 `plugins.install` 弹出安装确认，完成「AI 自己给自己开发插件」的自举闭环；正式安装包也附在 GitHub Release `v5.1.0` 资产中
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
 - **V5.1.0 上下文补全 + 插件运行时加固**：
   - 上下文阶段 3/4：新增 `recall_context` 工具（本地历史原文关键词检索片段，摘要后仍可回看）；`onContextBuild` 只读钩子开放上下文规划状态；自定义协议统一走宿主预算/摘要/瘦身后的历史；保持前缀缓存友好（摘要成批触发、system 与工具顺序稳定）
@@ -214,6 +215,7 @@ AIChatTerminal/
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
 ├── docs/PLUGINS.md              插件开发文档
 ├── docs/CONTEXT_MANAGEMENT_PLAN.md  上下文管理规划（预算 / 瘦身 / 摘要 / 路线）
+├── plugins/aict-forge/           「插件工坊」插件源码与安装包（com.aict.forge v1.0.0）
 ├── app/src/test/                109 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
