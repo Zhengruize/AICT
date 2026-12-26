@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.aichat.terminal.AppUiState
 import com.aichat.terminal.AppViewModel
 import com.aichat.terminal.data.SearchMode
+import com.aichat.terminal.data.resolveSummaryModel
 import com.aichat.terminal.data.ThemeMode
 import com.aichat.terminal.ui.components.ConfirmDialog
 import com.aichat.terminal.ui.components.SessionPromptDialog
@@ -87,10 +88,6 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
     var showClearAll by remember { mutableStateOf(false) }
     var showMaxRounds by remember { mutableStateOf(false) }
     var showDraftRetries by remember { mutableStateOf(false) }
-    var showKeepRounds by remember { mutableStateOf(false) }
-    var showSoftRatio by remember { mutableStateOf(false) }
-    var showHardRatio by remember { mutableStateOf(false) }
-    var showSummaryModel by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -316,55 +313,17 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
             }
 
             SettingsCard("上下文") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("自动压缩上下文", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "超过硬阈值时自动把更早对话压缩成摘要；关闭后超限时直接整轮裁剪最旧对话",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = settings.contextAutoCompact,
-                        onCheckedChange = { vm.updateSettings { s -> s.copy(contextAutoCompact = it) } },
-                    )
-                }
                 val keepRounds = settings.contextKeepRecentRounds.coerceIn(2, 12)
+                val softPercent = (settings.contextSoftRatio * 100).roundToInt().coerceIn(30, 95)
+                val hardPercent = (settings.contextHardRatio * 100).roundToInt().coerceIn(35, 99)
+                val summaryName = resolveSummaryModel(state.providers, settings)?.let { t ->
+                    if (t.explicit) "${t.provider.name} · ${t.model.displayName}" else "跟随当前 · ${t.model.displayName}"
+                } ?: "跟随当前模型"
                 SettingRow(
                     icon = Icons.Default.Tune,
-                    title = "保留最近轮数",
-                    subtitle = "当前 $keepRounds 轮 · 范围 2–12 · 最近这些轮完整保留原文",
-                    onClick = { showKeepRounds = true },
-                )
-                val softPercent = (settings.contextSoftRatio * 100).roundToInt().coerceIn(30, 95)
-                SettingRow(
-                    icon = Icons.Default.Refresh,
-                    title = "软阈值",
-                    subtitle = "当前 $softPercent% · 超过后瘦身旧附件、旧图像与历史工具结果",
-                    onClick = { showSoftRatio = true },
-                )
-                val hardPercent = (settings.contextHardRatio * 100).roundToInt().coerceIn(35, 99)
-                SettingRow(
-                    icon = Icons.Default.Refresh,
-                    title = "硬阈值",
-                    subtitle = "当前 $hardPercent% · 超过后自动摘要或整轮裁剪",
-                    onClick = { showHardRatio = true },
-                )
-                SettingRow(
-                    icon = Icons.Default.Edit,
-                    title = "摘要模型",
-                    subtitle = if (settings.contextSummaryModel.trim().isBlank()) "跟随当前模型"
-                    else "当前提供商内的 ${settings.contextSummaryModel.trim()}",
-                    onClick = { showSummaryModel = true },
-                )
-                Text(
-                    "预算 = 模型上下文窗口 − 预留输出 − 安全余量；窗口与最大输出可在模型编辑中设置。压缩不改动本地原文。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = "上下文与压缩",
+                    subtitle = "${if (settings.contextAutoCompact) "自动压缩开" else "自动压缩关"} · 保留 $keepRounds 轮 · 软 $softPercent% / 硬 $hardPercent% · 摘要：$summaryName",
+                    onClick = { vm.openContextSettings() },
                 )
             }
 
@@ -471,94 +430,6 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                     vm.toast("draft 模式未回复重试次数已设为 $n 次")
                     showDraftRetries = false
                 }
-            },
-        )
-    }
-    if (showKeepRounds) {
-        TextInputDialog(
-            title = "保留最近轮数",
-            initial = settings.contextKeepRecentRounds.coerceIn(2, 12).toString(),
-            label = "轮数（2–12）",
-            placeholder = "6",
-            confirmLabel = "保存",
-            numeric = true,
-            onDismiss = { showKeepRounds = false },
-            onConfirm = { raw ->
-                val n = raw.trim().toIntOrNull()
-                if (n == null || n !in 2..12) {
-                    vm.toast("请输入 2–12 之间的整数")
-                } else {
-                    vm.updateSettings { it.copy(contextKeepRecentRounds = n) }
-                    vm.toast("上下文保留最近 $n 轮原文")
-                    showKeepRounds = false
-                }
-            },
-        )
-    }
-    if (showSoftRatio) {
-        TextInputDialog(
-            title = "软阈值（百分比）",
-            initial = (settings.contextSoftRatio * 100).roundToInt().coerceIn(30, 95).toString(),
-            label = "百分比（30–95）",
-            placeholder = "75",
-            confirmLabel = "保存",
-            numeric = true,
-            onDismiss = { showSoftRatio = false },
-            onConfirm = { raw ->
-                val n = raw.trim().toIntOrNull()
-                val hardPercent = (settings.contextHardRatio * 100).roundToInt()
-                if (n == null || n !in 30..95) {
-                    vm.toast("请输入 30–95 之间的整数")
-                } else if (n >= hardPercent) {
-                    vm.toast("软阈值必须小于硬阈值（当前硬阈值 $hardPercent%）")
-                } else {
-                    vm.updateSettings { it.copy(contextSoftRatio = n / 100f) }
-                    vm.toast("软阈值已设为 $n%")
-                    showSoftRatio = false
-                }
-            },
-        )
-    }
-    if (showHardRatio) {
-        TextInputDialog(
-            title = "硬阈值（百分比）",
-            initial = (settings.contextHardRatio * 100).roundToInt().coerceIn(35, 99).toString(),
-            label = "百分比（35–99）",
-            placeholder = "90",
-            confirmLabel = "保存",
-            numeric = true,
-            onDismiss = { showHardRatio = false },
-            onConfirm = { raw ->
-                val n = raw.trim().toIntOrNull()
-                val softPercent = (settings.contextSoftRatio * 100).roundToInt()
-                if (n == null || n !in 35..99) {
-                    vm.toast("请输入 35–99 之间的整数")
-                } else if (n <= softPercent) {
-                    vm.toast("硬阈值必须大于软阈值（当前软阈值 $softPercent%）")
-                } else {
-                    vm.updateSettings { it.copy(contextHardRatio = n / 100f) }
-                    vm.toast("硬阈值已设为 $n%")
-                    showHardRatio = false
-                }
-            },
-        )
-    }
-    if (showSummaryModel) {
-        TextInputDialog(
-            title = "摘要模型",
-            initial = settings.contextSummaryModel,
-            label = "模型 id（留空跟随当前模型）",
-            placeholder = "例如 gpt-4o-mini",
-            confirmLabel = "保存",
-            onDismiss = { showSummaryModel = false },
-            onConfirm = { raw ->
-                val v = raw.trim()
-                val curProvider = state.providers.firstOrNull { it.id == settings.currentProviderId }
-                if (v.isNotBlank() && curProvider?.models?.none { it.id == v || it.name == v } == true) {
-                    vm.toast("当前提供商下找不到模型「$v」，已保存但会自动回退到当前模型")
-                }
-                vm.updateSettings { it.copy(contextSummaryModel = v) }
-                showSummaryModel = false
             },
         )
     }

@@ -258,9 +258,44 @@ data class AppSettings(
     val contextSoftRatio: Float = 0.75f,
     /** 上下文管理：硬阈值（可用输入预算的比例，默认 0.90），超过后摘要或整轮裁剪 */
     val contextHardRatio: Float = 0.90f,
-    /** 上下文摘要使用的模型 id（空 = 跟随当前模型；只会在当前提供商内查找） */
+    /** 上下文摘要使用的模型 id（空 = 跟随当前模型） */
     val contextSummaryModel: String = "",
+    /** 上下文摘要使用的提供商 id（空 = 当前提供商；旧配置仅有模型 id 时仍按当前提供商解析） */
+    val contextSummaryProviderId: String = "",
 )
+
+/** 上下文摘要实际使用的模型解析结果。 */
+data class SummaryModelTarget(
+    val provider: ProviderConfig,
+    val model: ModelConfig,
+    /** true = 用户显式指定；false = 跟随当前模型或指定项失效后的回退 */
+    val explicit: Boolean,
+)
+
+/**
+ * 解析摘要模型：
+ * - `contextSummaryModel` 为空 → 跟随当前模型；
+ * - 指定了 `contextSummaryProviderId` → 在该提供商内按 id 或名称查找；
+ * - 仅指定模型 id（旧配置/手动写入）→ 在当前提供商内查找；
+ * - 找不到时回退到当前模型，保证摘要不会因配置失效而中断。
+ */
+fun resolveSummaryModel(
+    providers: List<ProviderConfig>,
+    settings: AppSettings,
+    currentProvider: ProviderConfig? = null,
+    currentModel: ModelConfig? = null,
+): SummaryModelTarget? {
+    val curProvider = currentProvider ?: providers.firstOrNull { it.id == settings.currentProviderId } ?: return null
+    val curModel = currentModel ?: curProvider.models.firstOrNull { it.id == settings.currentModelId }
+        ?: curProvider.models.firstOrNull() ?: return null
+    val wantedModel = settings.contextSummaryModel.trim()
+    if (wantedModel.isEmpty()) return SummaryModelTarget(curProvider, curModel, false)
+    val wantedProviderId = settings.contextSummaryProviderId.trim()
+    val provider = if (wantedProviderId.isEmpty()) curProvider else providers.firstOrNull { it.id == wantedProviderId }
+    val model = provider?.models?.firstOrNull { it.id == wantedModel || it.name == wantedModel }
+    return if (provider != null && model != null) SummaryModelTarget(provider, model, true)
+    else SummaryModelTarget(curProvider, curModel, false)
+}
 
 @Serializable
 data class StoredConfig(

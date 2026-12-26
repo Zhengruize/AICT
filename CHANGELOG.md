@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本（主版本.次版本.修订号）与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。发布包见 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)。
 
+## [Unreleased]
+
+### Added
+- 新增独立「上下文与压缩」设置页：当前模型预算概览、压缩策略（自动压缩 / 保留最近轮数 / 软阈值 / 硬阈值滑块，自动保证硬阈值大于软阈值）、预算规则说明与「恢复默认设置」。
+- 摘要模型选择器：列出所有提供商的模型并支持搜索，可跨提供商指定摘要模型（新增 `contextSummaryProviderId`），显示模型窗口、可用输入预算与未配置 Key 提示；保留「跟随当前模型」，旧配置仅模型 id 仍按当前提供商解析，指定项失效或未配 Key 时自动回退当前模型。
+
 ## [5.1.0] - 2026-12-26
 
 ### Added

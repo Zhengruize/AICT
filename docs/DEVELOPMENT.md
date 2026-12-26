@@ -25,7 +25,7 @@ AIChatTerminal/
 ├── plugin-sdk/                  DEX 插件 SDK（AictDexPlugin / DexPluginHost 纯 Java 接口）
 ├── docs/PLUGINS.md              插件开发文档
 ├── docs/CONTEXT_MANAGEMENT_PLAN.md  上下文管理规划（预算 / 瘦身 / 摘要 / 路线）
-├── app/src/test/                109 个测试
+├── app/src/test/                114 个测试
 ├── gradlew / gradle/wrapper     Gradle 9.8.2 Wrapper
 └── settings.gradle.kts / build.gradle.kts / app/build.gradle.kts
 ```
@@ -45,7 +45,7 @@ AIChatTerminal/
 - 发布签名：把 keystore 放到 `keystore/aichat-terminal.jks`，通过环境变量 `AICHAT_KEYSTORE_PASSWORD`、`AICHAT_KEY_ALIAS`、`AICHAT_KEY_PASSWORD` 提供密码（未设置时自动回退到 debug 签名）。**注意：密钥文件与密码均不提交到仓库。**
 - 未开启 R8（`isMinifyEnabled = false`）。
 
-### 测试（109 个）
+### 测试（114 个）
 
 | 测试类 | 数量 | 覆盖内容 |
 |---|---|---|
@@ -55,9 +55,10 @@ AIChatTerminal/
 | `JsRunnerTest` | 12 | Rhino 执行器：算术 / 数组 / 对象 / BigInt、最后一个表达式返回、语法与运行时错误行号、死循环超时、Java 类访问被沙箱拦截、输出截断、空代码/超长代码；aict SDK 桥参数与返回值一致性、错误抛出/捕获、非白名单工具拒绝 |
 | `SearchClientTest` | 6 | 搜索端点归一化；DeepSeek / Tavily 请求体与结果解析；本地 HTTP 往返；错误信息；上下文块生成 |
 | `RepositoryTest`（Robolectric） | 3 | 导出 / 导入往返（附件、usage、思考过程、error、上下文摘要与诊断、格式版本 2）、ID 冲突、非法输入；会话元数据（空会话过滤、Markdown 预览纯文本化）；**会话搜索**（标题/正文/过程文字/工具素材、大小写不敏感、片段、按更新时间排序） |
+| `SummaryModelTest` | 4 | 摘要模型解析：跟随当前模型、跨提供商指定、旧配置仅模型 id 在当前提供商内解析、配置失效/提供商缺失回退当前模型 |
 | `ContextEngineTest` | 11 | 上下文引擎纯计算：文本/附件/图片/工具估算；预算与软硬阈值（默认 32K、自定义窗口、`maxOutput` 预留、比例配置）；轮次切分与摘要覆盖边界对齐/id 回退；瘦身规则（最近 2 轮图像保留、6 轮外附件降级与工具结果截断、占位与省略标记）；超硬阈值触发摘要、摘要覆盖后历史替换与 system 纪要；关闭自动压缩整轮裁剪与 `allowDrop` 降级；系统提示超预算拦截；当前轮强制截断；摘要输入渲染/提示词/清理；**recall_context 本地历史检索（命中片段、limit、工具结果、无结果）** |
 | `ContextManagementTest`（Robolectric） | 3 | 端到端：手动压缩 8 轮会话（调用摘要模型、摘要落盘且原文保留、后续请求只发摘要+最近 2 轮、编辑/清空摘要后恢复完整历史）；小窗口 8 轮长会话自动压缩（1 次摘要 + 1 次聊天，注入摘要、覆盖前 7 轮、真实/估算 token 写回、摘要落盘）；关闭自动压缩时只发 1 次聊天、整轮裁剪最旧轮次并记录丢弃消息 id |
-| `ContextUiTest`（Robolectric + Compose UI） | 2 | 会话列表放大镜搜索（输入关键词 → 命中说明 → 点击结果打开会话）；对话页菜单「上下文与压缩」面板（预算与分区、自动压缩、摘要区、可压缩条数） |
+| `ContextUiTest`（Robolectric + Compose UI） | 3 | 会话列表放大镜搜索（输入关键词 → 命中说明 → 点击结果打开会话）；对话页菜单「上下文与压缩」面板（预算与分区、自动压缩、摘要区、可压缩条数）；设置 → 上下文与压缩页（预算/策略/摘要模型选择器搜索并跨提供商选择 DeepSeek V4 Pro、恢复默认） |
 | `MarkdownRenderTest`（Robolectric + Compose UI） | 2 | Markdown 表格 / 引用 / 行内公式 / 块级公式渲染（不显示原始管道符与定界符）；生成的图表 / 流程图 / 自定义 SVG 经 AndroidSVG 渲染为位图与 PNG base64 |
 | `AppSmokeTest`（Robolectric + Compose UI） | 1 | 端到端：新会话 → 配置 → 设置（CRT 已移除、存在自定义主题色）→ 模型选择 → 参数保存 → 本地 SSE 流式对话（`draft → reply`）→ 思考过程折叠 → 长按编辑并创建分支 |
 | `WebSearchSmokeTest`（Robolectric + Compose UI） | 1 | 提供商 → 搜索中配置搜索端点 → 切回模型填 DeepSeek → 聊天页仅有搜索模式 chip（无搜索服务切换）→ 切换「强制」→ 搜索并回答 → 校验搜索请求、system 搜索上下文、请求包含全部工具定义、界面显示来源数量 |

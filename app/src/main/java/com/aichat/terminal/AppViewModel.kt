@@ -26,6 +26,8 @@ import com.aichat.terminal.data.SecretStore
 import com.aichat.terminal.data.SessionMeta
 import com.aichat.terminal.data.SessionSearchHit
 import com.aichat.terminal.data.StoredConfig
+import com.aichat.terminal.data.SummaryModelTarget
+import com.aichat.terminal.data.resolveSummaryModel
 import com.aichat.terminal.data.ToolAsset
 import com.aichat.terminal.data.ToolCall
 import com.aichat.terminal.data.ToolCallMode
@@ -111,6 +113,7 @@ sealed interface Route {
     data class ProviderEdit(val providerId: String) : Route
     data class SearchProviderEdit(val searchId: String) : Route
     data object About : Route
+    data object ContextSettings : Route
     data object Plugins : Route
     data class PluginDetail(val pluginId: String) : Route
     data class PluginPanel(val pluginId: String, val panelId: String) : Route
@@ -418,6 +421,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Route.ProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS)) }
             is Route.SearchProviderEdit -> _state.update { it.copy(route = Route.Tabs(Tab.PROVIDERS), providersCategory = "search") }
             is Route.About -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
+            is Route.ContextSettings -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.Plugins -> _state.update { it.copy(route = Route.Tabs(Tab.SETTINGS)) }
             is Route.PluginDetail -> _state.update { it.copy(route = Route.Plugins) }
             is Route.PluginPanel -> _state.update { it.copy(route = Route.PluginDetail(r.pluginId)) }
@@ -448,6 +452,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openAbout() {
         _state.update { it.copy(route = Route.About) }
+    }
+
+    fun openContextSettings() {
+        _state.update { it.copy(route = Route.ContextSettings) }
     }
 
     // ---------------- 插件管理 ----------------
@@ -2470,12 +2478,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return tools to systemPrompt
     }
 
-    /** 摘要模型：设置里为空则跟随当前模型；指定的模型 id 仅在当前提供商内查找。 */
-    private fun summaryModelFor(provider: ProviderConfig, current: ModelConfig): ModelConfig {
-        val wanted = _state.value.settings.contextSummaryModel.trim()
-        if (wanted.isEmpty()) return current
-        return provider.models.firstOrNull { it.id == wanted || it.name == wanted } ?: current
-    }
+    /** 摘要模型解析：为空跟随当前模型；可指定其他提供商的模型；指定项失效时回退当前模型。 */
+    private fun summaryTargetFor(provider: ProviderConfig, model: ModelConfig, settings: AppSettings): SummaryModelTarget =
+        resolveSummaryModel(_state.value.providers, settings, provider, model)
+            ?: SummaryModelTarget(provider, model, false)
 
     private data class RequestContextResult(val plan: ContextEngine.ContextPlan)
 
@@ -2509,15 +2515,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val target = plan.summarizableUntil
             if (target <= covered || target > history.size) break
             val batch = history.subList(covered, target)
-            val summaryModel = summaryModelFor(provider, model)
-            val generated = generateContextSummary(provider, summaryModel, apiKey, summary?.text, batch)
+            var summaryTarget = summaryTargetFor(provider, model, settings)
+            var summaryKey = if (summaryTarget.provider.id == provider.id) {
+                apiKey
+            } else {
+                this.apiKey(summaryTarget.provider.id)
+            }
+            // 指定的摘要提供商没配 Key / 不可用时回退当前模型，保证自动压缩不中断
+            if (summaryKey.isBlank()) {
+                summaryTarget = SummaryModelTarget(provider, model, false)
+                summaryKey = apiKey
+            }
+            val generated = generateContextSummary(
+                summaryTarget.provider, summaryTarget.model, summaryKey, summary?.text, batch,
+            )
             if (generated.isNullOrBlank()) break
             val newSummary = ContextSummary(
                 coveredUntilMessageId = history[target - 1].id,
                 coveredCount = target,
                 text = generated,
                 tokens = ContextEngine.estimateTextTokens(generated),
-                model = summaryModel.id,
+                model = summaryTarget.model.id,
                 updatedAt = System.currentTimeMillis(),
             )
             val latest = _state.value.session?.takeIf { it.id == session.id } ?: session
@@ -2623,7 +2641,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             summary = session.contextSummary,
             compactedRounds = session.contextMeta.compactedRounds,
             lastInputTokens = session.contextMeta.lastInputTokens,
-            summaryModelName = summaryModelFor(provider, model).displayName,
+            summaryModelName = summaryTargetFor(provider, model, settings).let { t ->
+                if (t.explicit && t.provider.id != provider.id) "${t.provider.name} · ${t.model.displayName}"
+                else t.model.displayName
+            },
             autoCompact = settings.contextAutoCompact,
             keepRounds = ContextEngine.keepRecentRounds(settings),
             canCompact = target > covered,
@@ -2647,12 +2668,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val (provider, model) = pair
-        val key = apiKey(provider.id)
+        val settings = st.settings
+        val summaryTarget = summaryTargetFor(provider, model, settings)
+        val key = apiKey(summaryTarget.provider.id)
         if (key.isBlank()) {
-            toast("请先为「${provider.name}」设置 API Key")
+            toast("请先为摘要模型所在的「${summaryTarget.provider.name}」设置 API Key")
             return
         }
-        val settings = st.settings
         val covered = ContextEngine.alignedCoveredCount(session.messages, session.contextSummary)
         val keep = ContextEngine.keepRecentRounds(settings)
         val target = ContextEngine.summaryTargetCount(session.messages, covered, keep)
@@ -2663,7 +2685,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(contextCompacting = true) }
         viewModelScope.launch {
             val res = runCatching {
-                compactSessionContext(session.id, provider, model, key, target)
+                compactSessionContext(session.id, summaryTarget.provider, summaryTarget.model, key, target)
             }
             _state.update { it.copy(contextCompacting = false) }
             res.fold(
@@ -2682,8 +2704,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun compactSessionContext(
         sessionId: String,
-        provider: ProviderConfig,
-        model: ModelConfig,
+        summaryProvider: ProviderConfig,
+        summaryModel: ModelConfig,
         apiKey: String,
         target: Int,
     ): ContextSummary {
@@ -2694,8 +2716,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val covered = ContextEngine.alignedCoveredCount(messages, cur.contextSummary)
         if (target <= covered || target > messages.size) throw IllegalStateException("没有可压缩的历史")
         val batch = messages.subList(covered, target)
-        val summaryModel = summaryModelFor(provider, model)
-        val text = generateContextSummary(provider, summaryModel, apiKey, cur.contextSummary?.text, batch)
+        val text = generateContextSummary(summaryProvider, summaryModel, apiKey, cur.contextSummary?.text, batch)
             ?: throw IllegalStateException("摘要模型未返回内容")
         val newSummary = ContextSummary(
             coveredUntilMessageId = messages[target - 1].id,

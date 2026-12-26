@@ -1,11 +1,18 @@
 package com.aichat.terminal
 
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performTextInput
 import com.aichat.terminal.data.ChatMessage
 import com.aichat.terminal.data.ChatSession
@@ -40,7 +47,12 @@ class ContextUiTest {
         rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
 
     private fun waitText(text: String, timeout: Long = 10_000) {
-        rule.waitUntil(timeoutMillis = timeout) { exists(text) }
+        try {
+            rule.waitUntil(timeoutMillis = timeout) { exists(text) }
+        } catch (e: Throwable) {
+            val tree = runCatching { rule.onRoot().printToString(maxDepth = 12) }.getOrElse { "dump failed: $it" }
+            throw AssertionError("Expected text not found: $text\n$tree", e)
+        }
         assertTrue("Expected text not found: $text", exists(text))
     }
 
@@ -79,7 +91,7 @@ class ContextUiTest {
         rule.onNodeWithContentDescription("更多").performClick()
         rule.waitForIdle()
         waitText("上下文与压缩")
-        rule.onNodeWithText("上下文与压缩").performClick()
+        rule.onNodeWithText("上下文与压缩").performScrollTo().performClick()
 
         waitText("上下文管理")
         waitText("预计输入")
@@ -90,6 +102,46 @@ class ContextUiTest {
         // 8 轮会话，默认保留最近 6 轮 → 可压缩更早 2 轮（4 条消息）
         waitText("立即压缩上下文（4 条历史）")
         assertTrue("应展示模型窗口", exists("模型窗口"))
+    }
+
+    @Test
+    fun contextSettingsPageSelectsSummaryModelAndRestoresDefaults() {
+        waitText("数学几何")
+
+        rule.onNode(hasText("设置") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        waitText("上下文与压缩")
+        rule.onNodeWithText("上下文与压缩").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        // 独立设置页：预算、压缩策略、摘要模型、规则说明
+        waitText("当前模型预算")
+        waitText("压缩策略")
+        waitText("自动压缩上下文")
+        waitText("保留最近轮数")
+        waitText("软阈值")
+        waitText("硬阈值")
+        waitText("摘要模型")
+        waitText("预算规则")
+        waitText("跟随当前模型")
+
+        // 摘要模型选择器：列出提供商内模型，支持搜索与跨提供商选择
+        rule.onNodeWithText("选择").performScrollTo().performClick()
+        rule.waitForIdle()
+        waitText("选择摘要模型")
+        waitText("跟随当前模型")
+        rule.onNode(hasSetTextAction()).performTextInput("deepseek-v4-pro")
+        rule.waitForIdle()
+        waitText("DeepSeek V4 Pro")
+        rule.onNodeWithText("DeepSeek V4 Pro").performClick()
+        rule.waitForIdle()
+        waitText("DeepSeek · DeepSeek V4 Pro")
+        waitText("DeepSeek V4 Pro")
+
+        // 恢复默认设置 → 跟随当前模型
+        rule.onNodeWithText("恢复默认设置").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
+        waitText("跟随当前模型")
     }
 }
 
