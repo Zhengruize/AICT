@@ -53,6 +53,10 @@ class ContextUiTest {
         rule.onNodeWithContentDescription("搜索对话").performClick()
         rule.waitForIdle()
         waitText("搜索对话标题与内容")
+        // 空查询时直接展示全部对话，不再是一整页空白
+        waitText("全部对话")
+        waitText("数学几何")
+        waitText("周末旅行")
         rule.onNode(hasSetTextAction()).performTextInput("三角形")
 
         waitText("命中", timeout = 12_000)

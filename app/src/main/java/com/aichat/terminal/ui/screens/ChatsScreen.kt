@@ -54,8 +54,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +85,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     val context = LocalContext.current
@@ -118,10 +122,23 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
             return@LaunchedEffect
         }
         searching = true
+        hits = emptyList()
         delay(250)
         val q = query
         hits = withContext(Dispatchers.IO) { vm.searchSessions(q) }
         searching = false
+    }
+    // 进入搜索时自动聚焦输入框并唤起键盘，退出时收起键盘
+    val searchFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(searchActive) {
+        if (searchActive) {
+            delay(150)
+            runCatching { searchFocus.requestFocus() }
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+        }
     }
     BackHandler(enabled = selecting) { selectedIds = emptySet() }
     BackHandler(enabled = !selecting && searchActive) {
@@ -173,59 +190,74 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (selecting) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { selectedIds = emptySet() }) {
-                    Icon(Icons.Default.Close, contentDescription = "退出多选")
-                }
-                Text(
-                    text = "已选 ${selectedIds.size} 项",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { selectedIds = if (allSelected) emptySet() else state.sessions.map { it.id }.toSet() },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text(if (allSelected) "取消全选" else "全选") }
-                TextButton(
-                    onClick = { exportSelected(state.sessions.filter { it.id in selectedIds }) },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("导出") }
-                TextButton(
-                    onClick = { batchDeleteIds = selectedIds },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            }
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { selectedIds = emptySet() }) {
+                        Icon(Icons.Default.Close, contentDescription = "退出多选")
+                    }
+                },
+                title = {
+                    Text(
+                        text = "已选 ${selectedIds.size} 项",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                actions = {
+                    TextButton(
+                        onClick = { selectedIds = if (allSelected) emptySet() else state.sessions.map { it.id }.toSet() },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text(if (allSelected) "取消全选" else "全选") }
+                    TextButton(
+                        onClick = { exportSelected(state.sessions.filter { it.id in selectedIds }) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("导出") }
+                    TextButton(
+                        onClick = { batchDeleteIds = selectedIds },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                },
+            )
         } else if (searchActive) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = {
-                    searchActive = false
-                    query = ""
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出搜索")
-                }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("搜索对话标题与内容") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "清空搜索")
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = {
+                        searchActive = false
+                        query = ""
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出搜索")
+                    }
+                },
+                title = {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("搜索对话标题与内容", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                                }
                             }
-                        }
-                    },
-                )
-            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 4.dp)
+                            .focusRequester(searchFocus),
+                    )
+                },
+            )
         } else {
             TopAppBar(
                 title = { Text("AI Chat Terminal", style = MaterialTheme.typography.titleLarge) },
@@ -257,19 +289,8 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 )
             }
         }
-        if (searchActive) {
+        if (searchActive && query.isNotBlank()) {
             when {
-                query.isBlank() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            "输入关键词搜索会话标题与消息内容",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(28.dp),
-                        )
-                    }
-                }
                 hits.isEmpty() && searching -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
@@ -343,6 +364,16 @@ fun ChatsScreen(vm: AppViewModel, state: AppUiState) {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 100.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (searchActive) {
+                    item(key = "search_hint") {
+                        Text(
+                            "全部对话 · 继续输入关键词搜索标题与消息内容",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
                 items(state.sessions, key = { it.id }) { meta ->
                     SessionCard(
                         meta = meta,

@@ -424,7 +424,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState) {
                 SettingRow(
                     icon = Icons.Default.Info,
                     title = "关于 AICT",
-                    subtitle = "版本 5.0.0 · 开源许可与说明",
+                    subtitle = "版本 5.0.1 · 开源许可与说明",
                     onClick = { vm.openAbout() },
                 )
             }

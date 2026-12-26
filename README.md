@@ -3,7 +3,7 @@
 Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个提供商、三种协议、任意模型与任意参数；流式文本输出（含思考过程）、Markdown / 表格 / **LaTeX 公式（KaTeX 字体与度量）**、多模态输入，以及模型可调用的 **websearch / draw-svg / draw-chart / draw-flow / view-assets / run_js / ask_user** 与 **draft / read_draft / edit_draft / add_assets / reply** 草稿工作流工具。
 
 - 技术栈：Kotlin 2.5.0 · Jetpack Compose（BOM 2026.12.00）· Material 3 · OkHttp 5.5.1 · kotlinx.serialization 1.13.0
-- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **5.0.0** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
+- 包名 / 应用 ID：`com.aichat.terminal` · 版本 **5.0.1** · minSdk 26（Android 8.0+）· targetSdk 36 · compileSdk 37.2
 - 协议：Apache License 2.0（见 `LICENSE`）
 
 ---
@@ -123,6 +123,7 @@ Android 原生 AI 对话终端：**直接接入你自己的 API**，支持多个
   - **界面扩展**：`AICT.registerAction`（`chat` 动作显示在聊天输入栏上方，`settings` 动作显示在插件详情并可运行）、`AICT.registerTheme`（插件详情一键应用主色）、HTML 面板保持并可使用全部宿主 API
   - **DEX 完善**：`plugin-sdk` 新增默认方法 `host.call(method,args)`、`registerProtocol/registerAction/registerTheme`（旧 DEX 插件二进制兼容）；DEX 示例更新为工具 + 钩子 + 动作（调用 host.call(app.info)）+ 主题
 - **插件开发文档**：内置在「设置 → 插件管理 → 开发文档」（即仓库 [`docs/PLUGINS.md`](docs/PLUGINS.md)），包含清单字段、JS/DEX API、钩子与面板协议、DEX 编译打包步骤、示例与排错；`plugin-sdk` 模块可单独构建 `plugin-sdk/build/libs/plugin-sdk.jar`
+- **V5.0.1 会话列表 UX**：多选顶栏与搜索顶栏改用 `TopAppBar`，修复与系统状态栏重叠、按钮被挤到不可点的问题；搜索框增加搜索图标，进入搜索自动聚焦并唤起键盘，空查询时直接展示全部对话（不再是整页空白），有输入时才切换为搜索结果/无结果/加载状态
 - **V5.0.0 上下文管理与会话搜索**：模型窗口预算（预留输出 + 安全余量 + 软/硬阈值）；发送前分层瘦身（旧附件/图像占位、历史工具结果截断、最近 2 轮图像保留）；超硬阈值自动滚动摘要（可配摘要模型与重试降级），失败或关闭时整轮裁剪最旧轮次；无法容纳时拦截并提示；对话页「上下文与压缩」面板可查看分区用量、编辑/清空摘要、手动压缩；设置新增「上下文」卡片；`contextSummary/contextMeta` 持久化与导出兼容；会话列表新增标题与消息全文搜索
 - **V4.3.3 draft 模式可选与失败兜底**：系统提示词对话框新增会话级「要求遵从 draft 模式」复选框（默认勾选）；勾选时自动注入强引导系统提示词并下发 `draft → add_assets → reply`，未勾选时不附带草稿工作流，普通文字直接作为答复。勾选后模型未调用 `reply` 直接输出文字时，自动带校验提示重试（设置 → 工具调用可调，默认 3 次、范围 0–10），次数耗尽后把文字降级为正式答复并显示告警；导出/导入补上 `error` 字段；工作过程用时扣除 `ask_user`/对话框等待用户的时间
 - **V4.3.2 细节修复**：会话列表预览剥离 Markdown / 公式格式控制符；会话卡片长按进入多选（全选 / 批量导出 / 批量删除，返回键退出）；移除提供商页「恢复预置提供商」按钮与插件页「示例插件」入口（内置示例 zip 不再随 APK 分发）
