@@ -56,7 +56,7 @@ class PluginManager(private val context: Context) {
         val TOOL_PREFIX = "plugin_"
 
         /** 宿主版本（与 app/build.gradle.kts 的 versionName 同步；用于插件 minHostVersion 校验） */
-        const val HOST_VERSION = "5.1.0"
+        const val HOST_VERSION = "5.1.1"
 
         /** 插件 id / 工具 id 等转成模型函数名安全字符。 */
         fun sanitizeName(raw: String): String = raw.replace(Regex("[^A-Za-z0-9]"), "_")

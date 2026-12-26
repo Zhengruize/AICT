@@ -10,9 +10,9 @@
 ![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose%20%2F%20Material%203-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 
-**[⬇️ 下载最新 APK](https://github.com/Zhengruize/AICT/releases/latest)** · 当前版本 **v5.1.0** · Android 8.0+ · [English README](README.en.md)
+**[⬇️ 下载最新 APK](https://github.com/Zhengruize/AICT/releases/latest)** · 当前版本 **v5.1.1** · Android 8.0+ · [English README](README.en.md)
 
-> 当前 APK：[AI-Chat-Terminal-v5.1.0.apk](https://github.com/Zhengruize/AICT/releases/download/v5.1.0/AI-Chat-Terminal-v5.1.0.apk) · SHA-256 `c5378d8cc29b76f5d645998ae315edaab83a76c8dbc19a5ac1695b05f00841c7`
+> 当前 APK：[AI-Chat-Terminal-v5.1.1.apk](https://github.com/Zhengruize/AICT/releases/download/v5.1.1/AI-Chat-Terminal-v5.1.1.apk) · SHA-256 `c9c89ede244ec59b1e12ecbf0cafb65aa61e57508688574503d76b275c4ee598`
 
 ---
 

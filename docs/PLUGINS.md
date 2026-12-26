@@ -36,7 +36,7 @@ my-plugin.zip
   "version": "1.0.0",
   "author": "作者名",
   "description": "插件说明",
-  "minHostVersion": "5.1.0",
+  "minHostVersion": "5.1.1",
   "dependencies": [],
   "runtime": "js",
   "entry": "main.js",
@@ -66,7 +66,7 @@ my-plugin.zip
 | `entry` | 否 | JS 为相对 zip 根目录的脚本路径（默认 `main.js`）；DEX 为完整类名（如 `com.example.MyPlugin`） |
 | `permissions` | 否 | 权限声明，安装确认时展示。常用：`tools`、`providers`、`hooks`、`ui`、`storage`、`network`；可带参数如 `network:api.example.com` |
 | `networkDomains` | 否 | 网络白名单：精确域名或 `*.example.com`（匹配子域名与主域名）；`"*"` 表示任意域名。**为空或包含 `"*"` 时不限制域名**；未授予 `network` 权限则拒绝全部联网。要收紧访问范围必须显式列出域名 |
-| `minHostVersion` | 否 | 最低宿主版本（`1` / `1.2` / `1.2.3` 形式，如 `5.1.0`）；当前宿主版本低于它时拒绝安装，已安装插件加载时报错且不启用 |
+| `minHostVersion` | 否 | 最低宿主版本（`1` / `1.2` / `1.2.3` 形式，如 `5.1.1`）；当前宿主版本低于它时拒绝安装，已安装插件加载时报错且不启用 |
 | `dependencies` | 否 | 依赖的其他插件数组（最多 30 项）：`插件id` 或 `插件id>=1.2.0`；依赖必须已安装、启用且满足版本要求；有插件依赖时不能卸载被依赖者。仅做基础声明校验，不做依赖自动安装或版本求解 |
 | `settings` | 否 | 声明式配置表单，最多每字段 key 唯一，`key` 为 1–40 位 `[A-Za-z0-9_.-]`；类型：`text` / `textarea` / `password` / `switch` / `number` / `select`（`select` 必须提供 `options`） |
 | `panels` | 否 | HTML 面板列表：`id`（1–40 位 `[A-Za-z0-9_.-]`）、`title`、`entry`（`.html`/`.htm` 相对路径） |
@@ -541,7 +541,7 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 
 ## 8. 版本与兼容
 
-- 当前插件规范 `schemaVersion = 1`，宿主版本 5.1.0。
+- 当前插件规范 `schemaVersion = 1`，宿主版本 5.1.1。
 - 应用升级时保持 `plugin-sdk` 接口向后兼容为原则；破坏性变更会提升 `schemaVersion` 并在安装时拒绝旧包。
 - 插件持久化：`filesDir/plugins/<id>/`（解压文件）、`filesDir/plugins/installed.json`（启停与配置）、SharedPreferences `aict_plugin_storage_<id>`（私有存储）。卸载即删除目录与私有存储，配置随索引移除。
 

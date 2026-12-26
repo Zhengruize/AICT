@@ -2,7 +2,7 @@
 
 本项目遵循语义化版本（主版本.次版本.修订号）与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。发布包见 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)。
 
-## [Unreleased]
+## [5.1.1] - 2026-12-27
 
 ### Added
 - 新增独立「上下文与压缩」设置页：当前模型预算概览、压缩策略（自动压缩 / 保留最近轮数 / 软阈值 / 硬阈值滑块，自动保证硬阈值大于软阈值）、预算规则说明与「恢复默认设置」。

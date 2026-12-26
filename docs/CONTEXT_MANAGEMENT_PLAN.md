@@ -1,9 +1,10 @@
 # AICT 上下文管理规划
 
-> 状态：**阶段 1–4 已全部实现（V5.0.0 实现预算/瘦身/摘要/用户控制；V5.1.0 补齐阶段 3 的 `recall_context` 检索回看与前缀稳定性，阶段 4 的 `onContextBuild` 观察钩子与自定义协议统一历史）** · 适用版本：V5.1.0 · 目标：在不丢关键信息的前提下，把每轮请求控制在模型上下文窗口内，并降低 token 成本与延迟。
+> 状态：**阶段 1–4 已全部实现（V5.0.0 实现预算/瘦身/摘要/用户控制；V5.1.0 补齐阶段 3 的 `recall_context` 检索回看与前缀稳定性，阶段 4 的 `onContextBuild` 观察钩子与自定义协议统一历史；V5.1.1 独立「上下文与压缩」设置页与跨提供商摘要模型选择）** · 适用版本：V5.1.1 · 目标：在不丢关键信息的前提下，把每轮请求控制在模型上下文窗口内，并降低 token 成本与延迟。
 >
 > 实现位置：`context/ContextEngine.kt`（估算、预算、轮次、瘦身、摘要输入、规划、`recall` 历史原文检索）、`AppViewModel.kt`（`buildRequestContext` / `generateContextSummary` / `compactContext` / `contextReport` / `updateContextSummary` / `dispatchContextBuildHook` / `dispatchPluginError` / `recall_context` 工具执行）、`tools/Tooling.kt`（`recall_context` 定义与 SDK）、`ui/components/ContextDialog.kt`（诊断与手动压缩面板）、`ui/screens/SettingsScreen.kt`（设置入口）与 `ui/screens/ContextSettingsScreen.kt`（上下文与压缩独立设置页）。摘要以 Markdown 要点文本保存（不强制 JSON 解析），覆盖范围以消息 id + 条数记录并对齐轮次边界；旧版会话/导出兼容（无摘要即完整历史）。
 >
+> V5.1.1 补齐：压缩策略集中到独立「上下文与压缩」设置页（当前模型预算概览、保留轮数/软硬阈值滑块、摘要模型选择器可跨提供商搜索并支持失效回退、恢复默认设置）。
 > V5.1.0 补齐：阶段 3 新增 `recall_context` 工具（仅返回匹配片段、不超过 4000 字符；可选 `aict.recallContext` / SDK 工具开关 `toolRecallContext`），摘要成批触发的稳定性与前缀稳定（system/工具顺序固定、临时 nudge 不落盘）；阶段 4 新增 `onContextBuild` 只读钩子（预算、分区 token、瘦身/裁剪/摘要/拦截状态）并确保自定义协议收到统一预算/摘要/瘦身后的 `ctx.history`（协议上下文仍附带 reasoning/processText 元数据，文档已注明不计入内置估算）。阶段 3 的「摘要质量评估」属于离线抽样验证指标（对比有/无摘要的问答一致率），不随应用运行。
 
 ## 1. 现状基线
