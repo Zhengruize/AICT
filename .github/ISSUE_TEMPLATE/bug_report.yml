@@ -1,0 +1,89 @@
+name: Bug 反馈
+description: 报告一个可复现的问题（欢迎用英文补充）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先搜索是否已有相同 Issue。
+        **请勿粘贴 API Key、密码或其他敏感信息**，日志与截图请先打码。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望发生什么？
+      placeholder: 例：发送带图片的消息后，应用闪退 / 模型没有拿到图片。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开设置 → ...
+        2. 新建对话并 ...
+        3. 观察 ...
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: AICT 版本
+      description: 设置 → 关于 中查看
+      placeholder: v5.1.0
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: 设备与系统
+      placeholder: 例：Pixel 8 / Android 15；或模拟器型号
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: 使用的协议
+      options:
+        - OpenAI Chat Completions
+        - OpenAI Responses
+        - Anthropic Messages
+        - 插件自定义协议
+        - 不确定 / 与协议无关
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: 模型（可选）
+      placeholder: 例：deepseek-chat / agnes-3.0-flash
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志、错误信息或截图
+      description: 可粘贴错误提示、插件日志或界面截图（请打码 Key 与隐私内容，或直接拖拽图片到此处）
+      render: text
+  - type: dropdown
+    id: context-feature
+    attributes:
+      label: 可能相关的功能
+      multiple: true
+      options:
+        - 协议 / 流式输出
+        - 工具调用 / run_js / 草稿工作流
+        - 多模态附件
+        - 上下文管理 / 摘要
+        - 会话搜索 / 导入导出
+        - 插件
+        - 界面 / 设置
+        - 其他
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过现有 Issue，没有发现重复问题
+          required: true
+        - label: 我已确认内容中不包含 API Key 等敏感信息
+          required: true

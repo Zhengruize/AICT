@@ -1,0 +1,45 @@
+name: 功能建议
+description: 提出新功能或体验改进建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提想法！先说清**使用场景**和**现在的痛点**，比只给一个方案更有帮助。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题 / 使用场景
+      placeholder: 例：我有 X 个插件，想让它们互相通知...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案（可选）
+      description: 界面、交互、配置项或 API 怎么设计更好？若与现有行为有关请一并说明。
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 已考虑过的替代方案
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      multiple: true
+      options:
+        - 对话 / Markdown / 多模态
+        - 工具调用 / 草稿工作流
+        - 上下文管理
+        - 插件系统 / 插件开发
+        - 提供商 / 协议 / 搜索
+        - 会话管理 / 搜索 / 导入导出
+        - 界面 / 设置
+        - 文档
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: 参与意愿
+      options:
+        - label: 我愿意尝试提交 PR 实现这个建议（会先在此 Issue 讨论方案）

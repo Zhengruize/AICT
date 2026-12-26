@@ -1,0 +1,109 @@
+# 更新记录（Changelog）
+
+本项目遵循语义化版本（主版本.次版本.修订号）与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。发布包见 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)。
+
+## [5.1.0] - 2026-12-26
+
+### Added
+- 插件运行时：`onContextBuild`、`onError` 观察钩子；清单 `minHostVersion` / `dependencies` 校验与卸载保护；DEX 插件独立执行器与超时保护；安装确认展示 zip SHA-256 指纹、依赖与 `java` 权限高风险提示。
+- 上下文：`recall_context` 工具（本地历史原文关键词检索片段，支持会话级关闭与 `aict.recallContext`）；自定义协议统一使用宿主预算/摘要/瘦身后的历史。
+- 文档：新增「已知限制」章节，纠正 `networkDomains` 空值语义、`beforeRequest` 替换/参数合并、钩子作用范围等旧表述。
+
+### Changed
+- JS 插件运行时改为 **单插件常驻 Rhino 作用域 + 独占单线程串行队列**：入口脚本只初始化一次，顶层变量跨调用保留；超时/异常后重建；同一插件的调用串行、不同插件互不阻塞；重入自身时使用临时作用域。
+- 观察事件改由宿主单线程有序队列派发，保证顺序。
+
+### Tests
+- 新增 `PluginJsEngineTest`、`PluginHooksTest`，扩展 `PluginManagerTest`、`ContextEngineTest`、`ToolingTest` 等，共 109 项单元测试。
+
+## [5.0.1] - 2026-12-26
+
+### Fixed
+- 会话多选顶栏与搜索顶栏改用 `TopAppBar`，修复与系统状态栏重叠、按钮被挤出可点区域的问题。
+- 搜索框增加搜索图标，进入搜索自动聚焦并唤起键盘；空查询时展示全部对话而非空白页。
+
+## [5.0.0] - 2026-12-26
+
+### Added
+- **上下文管理**：token 估算、窗口预算（预留输出 + 安全余量 + 软/硬阈值）、发送前分层瘦身（旧附件/图像占位、历史工具结果截断）、超硬阈值滚动摘要与降级、整轮裁剪、无法容纳时拦截提示。
+- 对话页「上下文与压缩」面板：预算条、分区用量、上次真实 token、摘要查看/编辑/清空、手动压缩；设置新增「上下文」卡片。
+- `contextSummary` / `contextMeta` 持久化；导出格式升级为 version 2 并兼容旧版。
+- **会话全文搜索**：按标题、正文、过程文字、工具结果/素材检索，防抖 250ms、片段高亮。
+
+## [4.3.3] - 2026-12-26
+
+### Added
+- 系统提示词对话框新增会话级复选「要求遵从 draft 模式」（默认勾选），勾选时自动注入强引导；设置新增「draft 模式未回复重试次数」（0–10，默认 3）。
+- 未调用 `reply` 时自动带校验提示重试，次数耗尽后把文字降级为正式答复并显示告警。
+- 上下文管理规划文档 `docs/CONTEXT_MANAGEMENT_PLAN.md`。
+- 导出/导入补充 `error` 字段；工作过程用时扣除 `ask_user` 与插件对话框等待时间。
+
+## [4.3.2] - 2026-12-24
+
+### Changed
+- 会话列表预览剥离 Markdown / 公式 / 图片链接格式符。
+- 长按会话卡片直接进入多选（全选 / 批量导出 / 批量删除，返回键退出）。
+- 移除「恢复预置提供商」按钮、插件页「示例插件」入口与随 APK 分发的示例 zip。
+
+## [4.3.1] - 2026-12-24
+
+### Changed
+- 空对话欢迎页文案精简为一行；未发送消息的新对话不再落盘与显示，`onSessionCreate` 改为首条消息触发。
+
+## [4.3.0] - 2026-12-24
+
+### Added
+- 插件 `AICT.registerCategory` 可在「提供商」页注册自定义分类。
+- 提供商页顶部改为「模型 / 搜索」切换，搜索服务可自行添加/删除。
+- 设置 / 关于 / 首页 / 插件页界面精简。
+
+## [4.2.0] - 2026-12-24
+
+### Added
+- 原生 `ask_user` 工具：全局 Material 3 提问对话框阻塞等待（预设选项 + 自定义文本，可配超时）。
+- `run_js` 内 `aict.askUser` 阻塞等待回答并按分支继续执行；等待期间暂停 JS 超时计时。
+
+### Changed
+- 单元测试按测试类独立 JVM、2 worker 并行。
+
+## [4.1.0] - 2026-12-23
+
+### Added
+- 插件对话框与阻塞式提问：`ui.dialog`（info/confirm/input/select/multiSelect/ask）与 `ui.ask`，原生对话框任意页面弹出，等待期间不计 JS 超时。
+
+## [4.0.0] - 2026-12-23
+
+### Added
+- 新增 `plugins` 权限与宿主 API `plugins.list` / `plugins.install`（安装确认对话框）。
+- JS 全局对象统一为 `AICT`（兼容别名 `Aict`）。
+
+## [3.2.0] - 2026-12-23
+
+### Added
+- 插件权限矩阵与逐功能开关（14 项权限）；Java 互操作；宿主 API；自定义协议适配器；`beforeTool` / `generateTitle` 钩子；界面动作与主题；DEX SDK 完善。
+
+## [3.1.0] - 2026-12-22
+
+### Added
+- 工作过程整体折叠与用时展示。
+- 插件系统首个版本：zip 安装、JS Rhino 沙箱、DEX 插件 SDK、提供商预设、钩子、HTML 面板、内置开发文档。
+
+## [3.0.0] - 2026-12-21
+
+### Added
+- `run_js` 计算器与 `aict` SDK、会话级调用方式（两者 / 仅 JS / 仅一般）、可调工具调用上限、关于子页面。
+
+## [2.0.1] - 2026-12-21
+
+### Fixed
+- 自动裁剪 SVG 画布四周空白边距。
+
+## [2.0.0] - 2026-12-21
+
+### Added
+- 草稿工作流（`draft` / `read_draft` / `edit_draft` / `add_assets` / `reply`）、素材编号、默认折叠卡片与整轮合并展示。
+
+## [1.4.0] - 2026-12-20
+
+### Added
+- 工具调用（`websearch` / `draw-svg` / `draw-chart` / `draw-flow` / `view-assets`）、KaTeX 公式渲染、自定义主题色。
