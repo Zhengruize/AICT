@@ -1,5 +1,5 @@
 // 插件工坊（com.aict.forge）——让 AICT 自己给自己开发 JS 插件
-// 工具对外名：plugin_com_aict_forge_<id> 。注意：插件每次调用都会重新执行本脚本，不要依赖跨调用全局变量。
+// 工具对外名：plugin_com_aict_forge_<id> 。宿主 V5.1+ 的 JS 运行时是常驻作用域 + 单线程串行队列：入口脚本只在 describe 时执行一次，顶层变量/函数跨调用保留；但超时或异常会重建作用域并丢失顶层状态（可靠持久化请用 ctx.storage）；插件在自己的宿主回调中重入自身时使用临时作用域，不共享顶层变量。
 // 所有项目文件都保存在本插件私有目录：~/projects/<插件id>/...，打包产物在 ~/dist/<id>-<version>.zip
 
 var PERM_KEYS = ["network", "filesystem", "java", "tools", "providers", "hooks", "sessions", "settings", "search", "ui", "storage", "core", "plugins", "dex"];
@@ -11,6 +11,14 @@ function isArray(v) { return Object.prototype.toString.call(v) === "[object Arra
 function trim(s) { return String(s).replace(/^\s+|\s+$/g, ""); }
 function pad2(n) { return n < 10 ? "0" + n : "" + n; }
 function repeatStr(ch, n) { var s = ""; for (var i = 0; i < n; i++) s += ch; return s; }
+function cmpVer(a, b) {
+  var pa = String(a).split("."), pb = String(b).split(".");
+  for (var i = 0; i < 3; i++) {
+    var x = parseInt(pa[i] || "0", 10) || 0, y = parseInt(pb[i] || "0", 10) || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
 
 // ---------------- 路径与项目读取 ----------------
 
@@ -203,6 +211,25 @@ function validateProject(ctx, pid) {
     else {
       if (!byRel[pentry]) errors.push("找不到面板文件：" + pentry);
       if (!/\.html?$/i.test(pentry)) errors.push("面板入口必须是 .html/.htm 文件：" + pentry);
+    }
+  }
+
+  var hostVer = "";
+  try { var ai = ctx.host("app.info", {}); if (ai && ai.versionName) hostVer = str(ai.versionName); } catch (e) {}
+  if (manifest.minHostVersion !== undefined && trim(str(manifest.minHostVersion)) !== "") {
+    var mhv = trim(str(manifest.minHostVersion));
+    if (!/^\d+\.\d+(\.\d+)?$/.test(mhv)) errors.push("minHostVersion 格式不合法：" + mhv + "（示例：5.1.0）");
+    else if (hostVer && cmpVer(hostVer, mhv) < 0) errors.push("minHostVersion（" + mhv + "）高于当前宿主版本 " + hostVer + "，宿主会拒绝安装/加载");
+  }
+  var deps = manifest.dependencies === undefined ? [] : manifest.dependencies;
+  if (!isArray(deps)) { errors.push("dependencies 必须是字符串数组"); deps = []; }
+  else {
+    if (deps.length > 30) errors.push("dependencies 最多 30 项（当前 " + deps.length + "）");
+    for (var dpi = 0; dpi < deps.length; dpi++) {
+      var dtxt = trim(str(deps[dpi]));
+      var dm = /^([A-Za-z0-9][A-Za-z0-9._-]{1,63})(?:>=(\d+\.\d+(?:\.\d+)?))?$/.exec(dtxt);
+      if (!dm) errors.push("dependencies[" + dpi + "] 格式不合法：" + dtxt + "（应为 插件id 或 插件id>=1.2.0）");
+      else if (mid && dm[1] === mid) warnings.push("dependencies 里包含插件自身 id：" + dm[1]);
     }
   }
 
@@ -460,7 +487,7 @@ function referenceText(section) {
       "只需要 zip 不安装时用 forge_pack（产物在 ~/dist/）。",
       "",
       "关键规则：",
-      "- 插件入口脚本每次调用都会重新执行：顶层只做注册（AICT.register*），状态用 ctx.storage 或 ctx.config；不要依赖跨调用的全局变量。",
+      "- 入口脚本为常驻作用域：describe 时执行一次，顶层变量/函数跨调用保留；但超时或异常会重建作用域并丢失顶层状态，需要可靠持久化的数据请写入 ctx.storage 或 ctx.config。插件在自己的宿主回调中重入自身时使用临时作用域（不共享顶层变量）。",
       "- 用 ES5 写法（var、function、字符串拼接）：避免箭头函数、可选链 ?.、空值合并 ??、async/await、class；不要用 console.log（用 ctx.log）。",
       "- 宿主全局对象名为 AICT（旧写法 Aict 作为兼容别名仍然可用，新插件请统一写 AICT）。",
       "- 不要访问 Java / 网络，除非确实需要并在 permissions 里声明且用户同意；默认沙箱无 Java、无网络。",
@@ -472,6 +499,7 @@ function referenceText(section) {
       "{",
       '  "schemaVersion": 1, "id": "com.example.myplugin", "name": "显示名", "version": "1.0.0",',
       '  "author": "作者", "description": "说明", "runtime": "js", "entry": "main.js",',
+      '  "minHostVersion": "5.1.0", "dependencies": ["com.example.base>=1.0.0"],',
       '  "permissions": ["tools", "hooks", "ui", "storage"],',
       '  "networkDomains": [],',
       '  "settings": [{"key":"prefix","label":"前缀","type":"text","default":"","placeholder":"","description":""},',
@@ -482,7 +510,8 @@ function referenceText(section) {
       "- id：2–64 位字母/数字/._-，以字母或数字开头；同 id 重新安装即升级并保留配置。",
       "- settings 类型：text/textarea/password/switch/number/select；传给脚本的 ctx.config 会按类型转换（switch→布尔，number→数字）。",
       "- panels.entry 必须是存在且以 .html/.htm 结尾的相对路径。",
-      "- networkDomains：精确域名或 *.example.com；为空且已授予 network 权限时无域名限制。"
+      "- networkDomains：精确域名或 *.example.com；为空或含 * 且已授予 network 权限时无域名限制（要收紧必须显式列域名）；未授予 network 则拒绝全部联网。",
+      "- 可选字段：minHostVersion（宿主版本低于此值拒绝安装/加载，当前宿主 5.1.0）；dependencies（插件 id 或 id>=x.y.z，最多 30 个；依赖须已安装、启用且版本满足，有依赖者时被依赖插件不可卸载；不做自动安装）。"
     ].join("\n"),
     api: [
       "【插件工坊 · 速查 3/5：JS 注册 API 与 ctx】",
@@ -492,7 +521,8 @@ function referenceText(section) {
       "AICT.registerHook('beforeTool', function(ctx){ /* ctx:{tool,args,config} */ return null | {args:{...改写参数}} | {skip:true, result:'直接返回给模型的结果'}; });",
       "AICT.registerHook('afterTool', function(ctx){ /* ctx:{tool,args,result,config} */ return null | '文本' | {result:'改写后的结果'}; });",
       "AICT.registerHook('generateTitle', function(ctx){ /* ctx:{userText, replyText, config,...} */ return null | '标题' | {title:'标题'}; });",
-      "AICT.registerHook('onUserMessage'|'onReply'|'onSessionCreate'|'onSessionDelete', function(ctx){ /* 只观察，返回值忽略 */ });",
+      "AICT.registerHook('onUserMessage'|'onReply'|'onSessionCreate'|'onSessionDelete'|'onContextBuild'|'onError', function(ctx){ /* 只观察，返回值忽略 */ });",
+      "onContextBuild 只读收到本次上下文规划统计（estimatedTokens、inputBudget、分区 token、compacted、summaryCoveredCount 等）；onError 收到 stage（model/tool/context/protocol/draft/tool_rounds/generation）、message、modelId、toolName 等。钩子/事件按插件加载顺序串行执行，失败只记日志。",
       "AICT.registerPanelHandler('面板id', function(action, data, ctx){ return 对象/字符串; });",
       "AICT.registerAction({ id, title, description, placement:'chat'|'settings', run:function(ctx){ return '提示条文字'; } });",
       "AICT.registerTheme({ id, name, primary:'#RRGGBB', secondary, background });",
@@ -527,10 +557,11 @@ function referenceText(section) {
     rules: [
       "【插件工坊 · 速查 5/5：限制与排错】",
       "- zip 限制：≤25MB、解压后 ≤40MB、单文件 ≤16MB、条目 ≤400；路径只能是项目内相对路径（无 ..、无绝对路径、无反斜杠）。",
-      "- 工具执行限时约 25 秒，结果超过 50000 字符会被截断；describe 阶段限时约 8 秒，入口脚本顶层不要做耗时操作。",
-      "- 沙箱默认无 Java：不要写 java.*、Packages、new java.io.File 等；需要时在 permissions 声明 java（并被用户授予）后才会生效。",
-      "- 钩子失败不打断对话，只记日志；工具抛错会作为失败结果让模型看到。",
-      "- 常见错误：插件脚本每次调用重新执行导致顶层变量丢失（改存 ctx.storage）；面板处理器 id 与清单 panels.id 不一致；select 字段缺 options；声明了面板却没注册 registerPanelHandler；忘记给工具声明 tools 权限。",
+      "- 调用超时：describe 约 8 秒、钩子 15 秒、工具 25 秒、面板 25 秒、协议 45 秒、动作与分类 60 秒；等待宿主对话框 / ask_user 期间暂停计时。超时后该插件的常驻作用域会被废弃，下次调用重新执行入口脚本（顶层变量丢失，ctx.storage 保留）。",
+      "- 工具结果超过 50000 字符会被截断；describe 阶段入口脚本顶层只做注册，不要做耗时操作。",
+      "- 沙箱默认无 Java：不要写 java.*、Packages、new java.io.File 等；声明带参数权限 network:api.example.com 可限定域名。permissions 声明 java 并被授予后等同应用内任意代码执行（安装与详情会显示红色高风险提示），仅确有需要时声明。",
+      "- 钩子失败不打断对话，只记日志；beforeTool 返回 skip:true 会跳过该工具（第一个 skip 生效并终止后续 beforeTool 插件）；钩子只作用于顶层工具调用（run_js 内 SDK 子调用不单独触发）；工具抛错会作为失败结果让模型看到。",
+      "- 常见错误：依赖顶层变量做持久状态（超时/异常重建后会丢失，改存 ctx.storage）；在钩子里阻塞等待 ui.dialog / ask_user 虽不计时但会同步阻塞后续插件；面板处理器 id 与清单 panels.id 不一致；select 字段缺 options；声明了面板却没注册 registerPanelHandler；忘记给工具声明 tools 权限。",
       "- 插件详情页可查看日志（最近 80 条）；安装/升级同 id 会保留已有配置。"
     ].join("\n")
   };
@@ -996,7 +1027,7 @@ var FORGE_HINT = [
   "3) plugin_com_aict_forge_forge_write 写入文件（可一次传 files 数组：plugin.json、main.js、ui/index.html 等）；",
   "4) plugin_com_aict_forge_forge_validate 校验，按返回的 errors 逐项修正直到 ok=true；",
   "5) plugin_com_aict_forge_forge_install 打包并请求安装，应用会弹出「确认安装插件」对话框；返回 pending_confirmation 时提醒用户去点同意即可，不要重复安装。",
-  "写插件要点：ES5 写法（var + function），入口脚本每次调用都会重新执行，顶层只注册、状态放 ctx.storage / ctx.config；默认无 Java、无网络，按需声明最小 permissions。",
+  "写插件要点：ES5 写法（var + function）；入口脚本为常驻作用域，顶层变量跨调用保留，但超时/异常会重建并丢失，可靠状态放 ctx.storage / ctx.config；默认无 Java、无网络，按需声明最小 permissions。",
   "用户描述不清时先问清功能与权限需求；完成后说明插件提供了哪些工具/钩子/面板及使用方法。"
 ].join("\n");
 

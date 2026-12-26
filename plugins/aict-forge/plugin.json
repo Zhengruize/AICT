@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "com.aict.forge",
   "name": "插件工坊",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "AICT",
   "description": "让 AICT 自己给自己开发插件：初始化项目、读写文件、校验清单与脚本、纯 JS 打包 zip，并通过 plugins.install 唤起安装确认对话框完成自举闭环。",
   "runtime": "js",
