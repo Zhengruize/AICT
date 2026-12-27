@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 常见问题 FAQ
-    url: https://github.com/Zhengruize/AICT/blob/main/docs/FAQ.md
-    about: 安装、API Key、工具调用、上下文超限、插件安全等问题先看这里
+  - name: 常见问题 FAQ（Linux 桌面版）
+    url: https://github.com/Zhengruize/AICT/blob/AICT_Linux/docs/FAQ.md
+    about: 安装、依赖、密钥环/主密码、工具调用、上下文超限、插件安全等问题先看这里
   - name: 安全问题（私下报告）
     url: https://github.com/Zhengruize/AICT/security/advisories/new
     about: 漏洞细节请勿公开提交 Issue，请通过私密安全报告联系

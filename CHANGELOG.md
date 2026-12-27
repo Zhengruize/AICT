@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本（主版本.次版本.修订号）与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。发布包见 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)。
 
+> **分支说明**：`AICT_Linux` 分支维护 **Linux 桌面版（GTK4）**，自 `6.0.0-linux` 起发布 `.deb` 与 tar.gz 包；下方 `6.0.0` 及更早条目为 Android 版（`main` 分支）历史记录，保留用于对照。
+
+## [6.0.0-linux] - 2026-12-27
+
+### Added
+- **Linux 桌面版（GTK4 + libadwaita + WebKitGTK）**：新增独立 `linux/` Gradle 工程，包含 `core`（纯 JVM 核心）、`platform-linux`（平台适配）、`app-gtk`（桌面外壳）与 `plugin-sdk` 模块。
+- **完整桌面界面**：`AdwNavigationSplitView` 侧栏 + `AdwNavigationView` 路由栈；对话列表（搜索、多选批量导出/删除、重命名、AI 标题、系统提示词/草稿模式）、聊天页（WebView 渲染 Markdown/KaTeX、思考过程、工具卡片、附件/录音、工具与调用设置、模型切换与参数编辑、上下文面板）、提供商/搜索服务管理、设置、上下文与压缩、插件管理/详情/权限/文档/HTML 面板、关于。
+- **渲染与工具**：离线打包 `marked` + `KaTeX`（含字体）全量渲染；本地 HTTP 服务（127.0.0.1 随机端口 + token）提供聊天/文档/插件面板与 `AictPanel` 同步桥，响应带 CSP 限制外联。
+- **平台适配**：`SecretStoreLinux`（`secret-tool` 优先，主密码 PBKDF2 + AES-256-GCM 加密文件降级，新增 GTK 主密码弹窗与后台 Key 预加载）；`MediaLinux`（ImageIO/AWT + JavaCV/FFmpeg linux-x86_64/arm64 + javax.sound 录音）；`SvgRendererBatik`（Batik 渲染）。
+- **插件**：Linux 端支持 JS 插件与完整插件 API（工具/钩子/提供商预设/自定义协议/动作/主题/分类/IPC/HTML 面板/权限矩阵）；DEX 插件明确拒绝。
+- **发布打包**：`:app-gtk:packageLinux` 产出 jlink 运行时 + 便携 `aict-linux-6.0.0.tar.gz` + `aict_6.0.0_amd64.deb`（含 `.desktop`、SVG 图标、LICENSE 与 `SHA256SUMS`）。
+
+### Changed
+- README、FAQ、技术参考、开发与测试、贡献指南、安全策略、路线图、Issue/PR 模板与 Release 说明全部改为 Linux 桌面版视角；Android 版文档与代码保留在 `main` 分支。
+
+### Tests
+- 迁移核心逻辑与插件/上下文/草稿/提问测试到 `linux/core` 与 `linux/platform-linux`，新增 Linux 平台行为、`secret-tool` 桥、MP4 时长、本地 Web 服务/token 鉴权/路径穿越等测试，共 **115 项**（core 85 + platform-linux 28 + app-gtk 2）。
+- 新增 Xvfb `--smoke` 端到端验证：插件安装、插件详情/权限/文档/面板、聊天 WebView（Markdown + KaTeX）、`AictPanel` 同步桥、文档渲染；打包后的 tar.gz 与 `.deb` 内运行时均通过同一冒烟。
+
 ## [6.0.0] - 2026-12-27
 
 ### Added

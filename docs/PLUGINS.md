@@ -1,13 +1,15 @@
 # AICT 插件开发文档
 
+> **Linux 版说明（`AICT_Linux` 分支）**：Linux 桌面版**仅支持 `js` 运行时**；`dex` 插件会在安装/加载时被明确拒绝（下文 DEX 章节仅适用于 Android `main` 分支，保留供 API 对照）。Linux 的 Java 互操作对应 JVM/Java 类，不注入 Android Context。HTML 面板由本地 `127.0.0.1` 随机端口 + token 提供，并用 CSP 限制只能访问本地同源资源。
+
 AICT 支持用 **zip 插件包** 扩展应用功能：注册工具（模型可调用）、注册模型提供商预设、注入工作流钩子（请求前 / 工具后改写）、提供声明式配置表单、附带 HTML 界面面板。插件有两种运行时：
 
 | 运行时 | 说明 | 适用 |
 | --- | --- | --- |
-| `js`（推荐） | Rhino 解释模式执行 `main.js`。默认禁止 Java 类访问，文件/网络/设置/会话等由权限矩阵逐项控制；声明 `"*"` 或 `java` 权限并开启后允许 Java/Android 完整互操作（等同任意代码执行） | 绝大多数插件：工具、提供商预设与自定义协议、钩子、面板、动作、主题 |
-| `dex`（实验/高风险） | `DexClassLoader` 加载 `classes.dex`，实现 `AictDexPlugin` 接口，在应用进程内以原生代码运行 | 需要 Java/Kotlin 原生性能或复杂逻辑的受信任插件 |
+| `js`（推荐） | Rhino 解释模式执行 `main.js`。默认禁止 Java 类访问，文件/网络/设置/会话等由权限矩阵逐项控制；声明 `"*"` 或 `java` 权限并开启后允许 JVM/Java 完整互操作（等同任意代码执行） | 绝大多数插件：工具、提供商预设与自定义协议、钩子、面板、动作、主题；Linux 版支持 |
+| `dex`（实验/高风险） | `DexClassLoader` 加载 `classes.dex`，实现 `AictDexPlugin` 接口，在应用进程内以原生代码运行（仅 Android `main` 分支；Linux 分支拒绝） | 需要 Java/Kotlin 原生性能或复杂逻辑的受信任插件（Android） |
 
-> 插件在设置 → 插件 → 插件管理中导入。安装前会展示 zip 的 SHA-256 指纹、清单声明的权限并弹出确认框；声明 `java` 互操作或使用 DEX 原生代码时会有单独的红色高风险提示。
+> 插件在设置 → 插件 → 插件管理中导入。安装前会展示 zip 的 SHA-256 指纹、清单声明的权限并弹出确认框；声明 `java` 互操作时会有单独的红色高风险提示。Linux 分支会直接拒绝 `runtime=dex` 的插件（不写入已安装列表）。
 
 ---
 
@@ -87,9 +89,9 @@ my-plugin.zip
 
 - JS 脚本运行在 Rhino 沙箱：`ClassShutter` 拒绝所有 Java 类，`WrapFactory` 不暴露宿主对象，无文件/网络/Java 访问；只有宿主注入的 `AICT` API 可用。
 - `ctx.http` / `AictPanel.call → 插件 JS → ctx.http` / `AICT.http` 的请求由 **network 权限** 与 `networkDomains` 共同控制：未授予 `network` 权限直接拒绝；已授予且 `networkDomains` 为空或包含 `"*"` 时无任何域名限制；`networkDomains` 非空且不含 `"*"` 时按白名单（精确域名或 `*.domain`）过滤。注意：**`networkDomains` 为空不是禁网**；需要完全禁止联网请不要授予 `network` 权限。
-- 插件私有存储位于应用私有 SharedPreferences，按插件 id 隔离；卸载时清除。
-- HTML 面板在 WebView 中运行，应用层已禁止其直接联网（`blockNetworkLoads`），外部跳转也会被拦截；需要网络时必须经 `AictPanel.call` 调用插件处理器，再走 `ctx.http` 白名单。
-- **DEX 插件没有沙箱**：可访问应用进程内一切数据、绕过白名单、导致崩溃。只安装完全可信的 DEX 插件。
+- 插件私有存储按插件 id 隔离（Android 为 SharedPreferences；Linux 为 `~/.local/share/aict/plugin-storage/<插件id>.json`）；卸载时清除。
+- HTML 面板在 WebView 中运行：Linux 版由本地 HTTP 服务（`127.0.0.1` 随机端口 + 随机 token）提供，响应带 CSP `default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'`；Android 版禁止 `blockNetworkLoads` 直连。两端都拦截外部跳转；需要网络时必须经 `AictPanel.call` 调用插件处理器，再走 `ctx.http` 白名单。
+- **DEX 插件没有沙箱**：可访问应用进程内一切数据、绕过白名单、导致崩溃。只安装完全可信的 DEX 插件。**Linux 版不加载 DEX 插件**。
 - 安装确认对话框会列出清单中声明的权限；请只安装来源可信的插件包。
 
 ---
@@ -278,7 +280,7 @@ AICT.registerPanelHandler("stats", function (action, data, ctx) {
 ```
 
 - 面板 HTML 可直接使用相对路径引用 zip 内的 CSS/JS/图片（`file://` 本地加载）。
-- WebView 已禁用直接网络访问和外部页面跳转；所有网络请求必须经 `AictPanel.call` → 插件处理器 → `ctx.http`（受 `networkDomains` 限制）。
+- 面板页面被限制在本地同源环境（Linux：`127.0.0.1` 随机端口 + 随机 token + CSP；Android：`blockNetworkLoads`），并拦截外部页面跳转；所有网络请求必须经 `AictPanel.call` → 插件处理器 → `ctx.http`（受 `networkDomains` 限制）。
 - `AictPanel.call` 返回 JSON 信封字符串：`{"ok":true,"result":"..."}`（`result` 是处理器返回值字符串化后的文本，可能是 JSON 字符串）；处理器抛错或超时返回 `{"ok":false,"error":"..."}`。
 - 面板单次调用同样受约 25 秒超时限制。
 
@@ -345,7 +347,9 @@ AICT.registerProtocol({
 
 ---
 
-## 5. DEX 插件（`runtime: "dex"`，实验/高风险）
+## 5. DEX 插件（`runtime: "dex"`，实验/高风险 · Android main 分支）
+
+> **Linux 分支不支持 DEX**：安装/加载 `runtime: "dex"` 的插件会被拒绝。以下内容仅适用于 Android `main` 分支，保留供接口对照与未来可能的兼容层设计参考。
 
 DEX 插件用 Java/Kotlin 编写，编译为 class 后用 Android SDK build-tools 的 `d8` 转成 `classes.dex`，与 `plugin.json` 一起打包。
 
@@ -560,7 +564,7 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 | --- | --- | --- |
 | `network` | `ctx.http` / `AICT.host("http")` / 面板经插件请求网络；`networkDomains` 为空或含 `*` 时无域名限制 | 清单声明 `network`/`http` 或 `networkDomains` 非空 |
 | `filesystem` | `ctx.files` / `AICT.files` 读写任意文件（相对路径落在插件私有目录 `filesDir/plugin-files/<插件id>/`，绝对路径以应用进程权限访问） | 清单声明 `filesystem`/`files` |
-| `java` | JS 的 Rhino Java/Android 互操作：脚本可直接使用 `java.*`、`javax.*`、`Packages`、`new java.io.File(...)`，以及注入的 `__aict_android_context`（Android Context）、`__aict_app`（AppViewModel 实例）、`__aict_plugin_manager` | 清单声明 `java` |
+| `java` | JS 的 Rhino JVM/Java 互操作：脚本可直接使用 `java.*`、`javax.*`、`Packages`、`new java.io.File(...)`，以及注入的 `__aict_app`（AppViewModel 实例）、`__aict_plugin_manager`；Android 版还注入 `__aict_android_context`（Linux 版无此对象） | 清单声明 `java` |
 | `tools` | 注册工具并被模型 / `run_js` SDK 调用；使用 `tools.call` 调用任意内置/插件工具 | 清单声明 `tools`/`tool` |
 | `providers` | 注册提供商预设、执行自定义协议适配器、通过宿主 API 读写提供商与 API Key | 清单声明 `providers`/`provider` |
 | `hooks` | 执行所有钩子（beforeRequest / beforeTool / afterTool / generateTitle / onContextBuild / onError / 会话事件等观察事件） | 清单声明 `hooks`/`workflow` |
@@ -572,7 +576,7 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 | `core` | 核心行为覆盖类扩展（generateTitle 钩子、beforeTool 替换内置工具等） | 清单声明 `core` |
 | `plugins` | 列出已安装插件、通过 `plugins.install` 暂存并请求安装新的插件 zip（安装前仍弹出确认对话框） | 清单声明 `plugins` |
 | `ipc` | V6 插件间通信：广播/订阅事件、导出通道与点对点调用其它插件 | 清单声明 `ipc` |
-| `dex` | DEX 原生插件加载；关闭后 DEX 插件运行时不会加载 | `runtime=dex` 时默认开启 |
+| `dex` | DEX 原生插件加载（仅 Android）；Linux 版无论是否开启都不会加载 DEX 插件 | `runtime=dex` 时默认开启（Android） |
 
 - `plugin.json` 的 `permissions` 写 `"*"` 表示请求并默认授予全部权限。
 - 权限矩阵（`PluginGrants.permissions`）中显式 `true/false` 优先于清单默认值：**未声明的权限也可以由用户在权限矩阵中手动授予**；声明的权限也可以随时关闭。
@@ -582,9 +586,9 @@ zip -r aict.sample.toolbox.zip plugin.json main.js ui
 ### 9.2 全开放 Java 互操作（`java` 权限）
 
 - 当 `java` 权限开启时，插件脚本运行在未安装 `ClassShutter`/受限 `WrapFactory` 的 Rhino 上下文中，并注入：
-  - `__aict_android_context`：Android `Context`（可访问 `filesDir`、`startActivity`、`getSystemService`、`SharedPreferences` 等）；
+  - `__aict_android_context`：Android `Context`（仅 Android 版；Linux 版不注入，会得到 `undefined`）；
   - `__aict_app`：`AppViewModel` 实例（可直接调用其公开方法、读取 `state` 等）；
-  - `__aict_plugin_manager`：`PluginManager` 实例。
+  - `__aict_plugin_manager`：`PluginManager` 实例；Linux 版还可直接使用 JVM 标准库类（`java.*`），但没有 Android API。
 - 示例：
   ```js
   AICT.registerTool({
@@ -666,11 +670,11 @@ AICT.registerTool({
 | `generateTitle` 钩子 | `AICT.registerHook("generateTitle", fn)` | `hooks` + 钩子开关 | 返回字符串或 `{title:"..."}` 直接作为会话标题（无需 API Key，覆盖内置标题生成） |
 | 事件钩子 | `AICT.registerHook(event, fn)` | `hooks` + 钩子开关 | 已触发事件：`onUserMessage`、`onReply`、`onSessionCreate`、`onSessionDelete`、`onContextBuild`、`onError`；也可注册自定义事件名（无内置触发）。事件只观察不阻断，按插件加载顺序串行分发，字段见 4.3 |
 | HTML 面板 | `panels` + `AICT.registerPanelHandler` | `ui` + 面板开关 | 见 4.4；`ctx` 同样拥有全部宿主 API |
-| 对话框 / 提问 | `ctx.ui.dialog(spec)` / `ctx.ui.ask(...)`（或宿主 API） | `ui` + 0 个额外功能开关 | 全局原生 Material 3 对话框；阻塞插件调用直到用户响应或超时，见 9.6 |
+| 对话框 / 提问 | `ctx.ui.dialog(spec)` / `ctx.ui.ask(...)`（或宿主 API） | `ui` + 0 个额外功能开关 | 应用原生对话框（Linux 为 libadwaita `Adw.Dialog`，Android 为 Material 3）；阻塞插件调用直到用户响应或超时，见 9.6 |
 | 动作按钮 | `AICT.registerAction({id,title,description,placement,run(ctx)})` | `ui` + 动作开关 | `placement:"chat"` 显示在聊天输入栏上方；其它（如 `"settings"`）显示在插件详情页“运行”按钮；`run(ctx)` 返回值以提示条展示 |
 | 提供商页分类 | `AICT.registerCategory({id,title,subtitle?,description?,panel?,entries?,onEntry?})` | `ui` + 分类开关 | 在「提供商」页顶部切换条新增任意分类：`entries` 渲染条目列表（点击调用 `onEntry(entryId, ctx)`，可返回 `{message}` 或 `{panel:"面板id"}`）；填写 `panel` 时直接把该插件 HTML 面板嵌入分类页（见 9.7） |
 | 主题预设 | `AICT.registerTheme({id,name,primary:"#RRGGBB",secondary?,background?})` | `ui` + 主题开关 | 插件详情页“主题预设”中一键应用主色到应用主题 |
-| DEX 原生扩展 | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API |
+| DEX 原生扩展（Android only） | `classes.dex` + `AictDexPlugin` | `dex` 权限 | 支持工具/提供商/钩子/协议/动作/主题/面板/全部 host.call API；Linux 分支拒绝 DEX |
 
 ### 9.5 权限与功能矩阵界面
 
@@ -683,7 +687,7 @@ AICT.registerTool({
 
 ### 9.6 插件对话框与阻塞式提问（4.1.0）
 
-插件可以弹出**应用原生 Material 3 对话框**并**阻塞等待用户响应**；对话框挂载在应用根节点，在任意页面都会显示。需要 `ui` 权限（`ctx.ui.*` 与宿主 API `ui.dialog` / `ui.ask` 共用；权限关闭后调用直接报错）。同一时刻只允许一个插件对话框，重复调用会返回错误。
+插件可以弹出**应用原生对话框**（Linux 为 libadwaita `Adw.Dialog`，Android 为 Material 3）并**阻塞等待用户响应**；对话框挂载在应用根节点，在任意页面都会显示。需要 `ui` 权限（`ctx.ui.*` 与宿主 API `ui.dialog` / `ui.ask` 共用；权限关闭后调用直接报错）。同一时刻只允许一个插件对话框，重复调用会返回错误。
 
 ```js
 // 阻塞式提问：预设选项 + 自定义文本
@@ -770,7 +774,7 @@ AICT.registerCategory({
 要点：
 
 - 条目元数据在插件 `describe` 阶段上报并持久化在 `PluginInfo.categories`；`onEntry` 在每次点击时通过 `AICT` 脚本分发调用（模式 `category`，`onInvoke("category", "分类id/条目id", payload)` 供 DEX 插件使用）。
-- `panel` 非空时分类页直接嵌入该插件的 HTML 面板（与插件详情中打开的面板共用同一套 `AictPanel` 桥与权限校验）；面板被权限矩阵关闭或文件缺失时显示不可用提示。
+- Android 版 `panel` 非空时分类页直接嵌入该插件的 HTML 面板（与插件详情中打开的面板共用同一套 `AictPanel` 桥与权限校验）；**Linux 版当前分类页只列出条目并调用 `onEntry`（点击「执行」），不内嵌面板**，需要面板时请在插件详情页打开；面板被权限矩阵关闭或文件缺失时显示不可用提示。
 - 分类仅在插件启用、具备 `ui` 权限且分类功能开关开启时出现在「提供商」页；「模型 / 搜索」两个内置分类始终在。
 - 宿主 API 中 `PluginInfo.categories` / `PluginInfo.featureEnabled("category", id)` / `PluginManager.invokeCategory(pluginId, categoryId, entryId)` 提供同样的能力；JS 侧还可用 `ctx.tools.call` 等方式在 `onEntry` 中复用全部宿主能力。
 
@@ -819,8 +823,8 @@ var res = ctx.callPlugin("com.example.a", "translate", { text: "hello" });
 - **钩子同步串行**：同一请求上的钩子/事件按插件加载顺序逐个同步执行，没有并行、优先级或依赖调度；一个慢插件（工具/协议 25–45 秒超时）会推迟后续插件与请求。宿主调用等待（对话框等）期间不计入 JS 超时，但整体延迟仍会累积。
 - **JS 作用域重建会丢顶层状态**：单插件单线程常驻作用域能跨调用保留顶层变量，但超时/异常后会重建；需要可靠持久化的状态请写入 `ctx.storage`。同一插件在宿主回调中重入自身时使用独立临时作用域，不共享顶层变量。
 - **`java` 权限为全有或全无**：开启后 Rhino `ClassShutter` 与 `WrapFactory` 限制被移除，等同应用进程内任意代码执行；阻塞式 Java 调用无法被超时中断。安装确认框会显示红色高风险提示。
-- **DEX 无沙箱**：原生代码在应用进程内运行；超时保护只能让调用方提前返回并重置执行器，无法强制终止卡死的本地线程（daemon，不阻塞后续调用）。
+- **DEX 无沙箱（仅 Android）**：原生代码在应用进程内运行；超时保护只能让调用方提前返回并重置执行器，无法强制终止卡死的本地线程（daemon，不阻塞后续调用）。Linux 分支不支持 DEX 插件。
 - **无插件签名/市场**：安装确认框会展示 zip 的 SHA-256 指纹供人工核对，但不做签名验证或来源背书；`minHostVersion` / `dependencies` 只做基础安装与加载校验，不会自动安装依赖或求解版本冲突。
 - **自定义协议上下文**：`ctx.history` 已过统一预算/摘要/瘦身，但仍包含 `reasoning` / `processText` 等未计入内置估算的元数据；协议实现可按需忽略以控制体积。
 - **观察事件不保证事务性**：`onError` / `onContextBuild` 等只读事件失败只记日志，不会回滚或重试；需要可靠投递请由插件自行落盘与去重。
-- **无插件间通信 API**：插件之间目前只能通过 `tools.call` 间接调用对方的注册工具，没有事件总线或点对点 IPC；规划见 [插件间通信规划](https://github.com/Zhengruize/AICT/blob/main/docs/PLUGIN_COMMUNICATION_PLAN.md)。
+- **插件间通信**：V6 已提供 `ctx.emit` / `AICT.on` 事件总线与 `AICT.expose` / `ctx.callPlugin` 点对点调用（需 `ipc` 权限与 `provides` / `consumes` 白名单），详见 V6 章节与 [插件间通信规划](PLUGIN_COMMUNICATION_PLAN.md)。

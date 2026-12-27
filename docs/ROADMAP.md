@@ -1,22 +1,23 @@
-# 路线图（Roadmap）
+# 路线图（Roadmap · Linux 桌面版）
 
-> 返回 [主 README](../README.md) · 更新记录见 [CHANGELOG](../CHANGELOG.md)
+> 返回 [主 README](../README.md) · 更新记录见 [CHANGELOG](../CHANGELOG.md) · 移植现状见 [Linux 移植方案](LINUX_PORT_PLAN.md)
 
-AICT 是个人主导的开源项目，路线图代表当前优先级而非交付承诺；实际发布以 [GitHub Releases](https://github.com/Zhengruize/AICT/releases) 为准。欢迎在 [Issues](https://github.com/Zhengruize/AICT/issues) 讨论优先级。
+AICT Linux 桌面版是个人主导的开源项目，路线图代表当前优先级而非交付承诺；实际发布以 [GitHub Releases](https://github.com/Zhengruize/AICT/releases)（Linux 版本标签形如 `v6.0.0-linux`）为准。欢迎在 [Issues](https://github.com/Zhengruize/AICT/issues) 讨论优先级。
 
-## 近期（下一个版本方向）
+## 近期（下一个 Linux 版本方向）
 
-- **插件间通信（V6 已实现）**：`ctx.emit` / `AICT.on` 事件总线与 `AICT.expose` / `ctx.callPlugin` 点对点调用、ipc 权限与白名单、防环与限流已落地；生命周期/迁移钩子仍评估中。详见 [插件间通信规划](PLUGIN_COMMUNICATION_PLAN.md)。
-- **插件健壮性**：补齐 `onRetry` 观察钩子（模型重试 / draft 重试），完善依赖提示与安装体验。
-- **导出精简版**：会话导出增加「仅导出精简版」选项，不包含旧图片/大附件，减小迁移体积。
-- **构建与发布**：CI 覆盖单元测试与 Release 构建；统一 APK 资产命名与发布说明。
+- **发布与打包**：在 CI 中自动构建 `.deb` / tar.gz 并附加到 Linux Release；评估补充 arm64 包与 AppImage（需要 `appimagetool`）。
+- **交互补齐**：会话列表快捷键与右键菜单、聊天页 Ctrl+Enter 发送、图片/附件预览与拖拽导入、插件分类页内嵌面板（与 Android 行为对齐）。
+- **安装体验**：自动检测/提示 GTK4、libadwaita、WebKitGTK 版本；首次启动引导（选择密钥环或主密码、配置提供商）。
+- **健壮性**：WebKitGTK 进程异常/崩溃后的页面重建、本地 Web 服务端口冲突恢复、长会话渲染性能优化。
 
 ## 评估中
 
-- 插件签名校验与来源信任（当前仅展示 SHA-256 指纹）。
-- 摘要质量评估与可调研磨（离线抽样对比有/无摘要的一致性）。
-- 自定义协议工具的上下文估算/截断声明。
-- 会话管理与使用体验细节（搜索、批量操作、导入校验等）。
+- **多窗口 / 托盘**：独立会话窗口、最小化到托盘与新消息通知。
+- **插件签名校验与来源信任**（当前仅展示 SHA-256 指纹）。
+- **摘要质量评估**与离线抽样对比（有/无摘要一致性）。
+- **自定义协议工具上下文估算/截断声明**。
+- **导出精简版**：选择不包含旧图片/大附件，减小迁移体积。
 - 更完善的界面截图/演示素材与新手引导。
 
 ## 明确不做 / 暂不考虑
@@ -24,3 +25,5 @@ AICT 是个人主导的开源项目，路线图代表当前优先级而非交付
 - 托管账号体系、代充 API 或后端代理（坚持本地优先、自备 Key）。
 - 遥测、埋点、云端会话同步。
 - 在应用内集成无法审计的第三方闭源 SDK。
+- Linux 端的 DEX 原生插件运行时（继续明确拒绝，只运行 JS 插件）。
+- 恢复 Android Material You 动态取色（Linux 采用自定义主色方案）。

@@ -1,5 +1,5 @@
 name: 功能建议
-description: 提出新功能或体验改进建议
+description: 提出 Linux 桌面版的新功能或体验改进建议
 title: "[Feature] "
 labels: ["enhancement"]
 body:
@@ -7,11 +7,12 @@ body:
     attributes:
       value: |
         欢迎提想法！先说清**使用场景**和**现在的痛点**，比只给一个方案更有帮助。
+        本模板面向 **Linux 桌面版（`AICT_Linux` 分支，GTK4）**；Android 版建议请在 `main` 分支讨论。
   - type: textarea
     id: problem
     attributes:
       label: 想解决什么问题 / 使用场景
-      placeholder: 例：我有 X 个插件，想让它们互相通知...
+      placeholder: 例：我有多个会话窗口，想同时并排查看...
     validations:
       required: true
   - type: textarea
@@ -29,13 +30,14 @@ body:
       label: 涉及范围
       multiple: true
       options:
-        - 对话 / Markdown / 多模态
+        - 对话 / Markdown / 公式 / 多模态
         - 工具调用 / 草稿工作流
         - 上下文管理
-        - 插件系统 / 插件开发
+        - 插件系统 / 插件开发 / 面板
         - 提供商 / 协议 / 搜索
-        - 会话管理 / 搜索 / 导入导出
-        - 界面 / 设置
+        - 会话管理 / 搜索 / 导入导出 / 多选
+        - 界面 / GTK / 主题 / 快捷键
+        - 打包 / 发布 / CI / 系统集成
         - 文档
   - type: checkboxes
     id: contribution

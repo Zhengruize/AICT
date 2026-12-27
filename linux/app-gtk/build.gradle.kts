@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -105,8 +106,27 @@ tasks.register<Exec>("packageDeb") {
     outputs.file(outDeb)
 }
 
+tasks.register("packageChecksums") {
+    dependsOn("packageTar", "packageDeb")
+    val distDir = layout.buildDirectory.dir("dist").get().asFile
+    val out = File(distDir, "SHA256SUMS")
+    val artifacts = listOf(
+        File(distDir, "aict_${appVersion}_$debArch.deb"),
+        File(distDir, "aict-linux-$appVersion.tar.gz"),
+    )
+    doLast {
+        val md = MessageDigest.getInstance("SHA-256")
+        val lines = artifacts.map { f ->
+            val digest = md.digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+            "$digest  ${f.name}"
+        }
+        out.writeText(lines.joinToString("\n") + "\n")
+    }
+    outputs.file(out)
+}
+
 tasks.register("packageLinux") {
     group = "distribution"
-    description = "构建 Linux 发布包（便携 tar.gz + .deb，内含 jlink 运行时）"
-    dependsOn("packageTar", "packageDeb")
+    description = "构建 Linux 发布包（便携 tar.gz + .deb + SHA256SUMS，内含 jlink 运行时）"
+    dependsOn("packageTar", "packageDeb", "packageChecksums")
 }

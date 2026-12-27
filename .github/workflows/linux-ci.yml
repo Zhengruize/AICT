@@ -1,0 +1,56 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [AICT_Linux]
+  pull_request:
+    branches: [AICT_Linux]
+  workflow_dispatch:
+
+jobs:
+  test-and-package:
+    name: Test, smoke & package (Linux x64)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Install GTK4 / libadwaita / WebKitGTK runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 \
+            libgl1 libegl1 libx11-6 xvfb libsecret-tools
+
+      - name: Run unit tests
+        run: ./gradlew -p linux --no-daemon test
+
+      - name: Build install dist and run smoke test
+        run: |
+          ./gradlew -p linux --no-daemon :app-gtk:installDist
+          XDG_DATA_HOME="$RUNNER_TEMP/aict-data" \
+          XDG_CONFIG_HOME="$RUNNER_TEMP/aict-config" \
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+          xvfb-run -a ./linux/app-gtk/build/install/app-gtk/bin/app-gtk --smoke
+
+      - name: Build Linux packages (tar.gz + deb + SHA256SUMS)
+        run: ./gradlew -p linux --no-daemon :app-gtk:packageLinux
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: aict-linux-packages
+          path: |
+            linux/app-gtk/build/dist/aict-linux-*.tar.gz
+            linux/app-gtk/build/dist/aict_*.deb
+            linux/app-gtk/build/dist/SHA256SUMS
+          if-no-files-found: error

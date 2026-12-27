@@ -48,7 +48,7 @@ XDG_DATA_HOME=/tmp/aict/data XDG_CONFIG_HOME=/tmp/aict/config \
   xvfb-run -a ./linux/app-gtk/build/install/app-gtk/bin/app-gtk --smoke
 ```
 
-当前测试结果：**115 tests, 0 failures**。冒烟测试会依次安装示例插件并打开插件管理/详情/权限/开发文档/HTML 面板、聊天页、关于页：
+当前测试结果：**115 tests, 0 failures**。`packageLinux` 会同时生成 `SHA256SUMS`；GitHub Release 标签为 `v6.0.0-linux`，CI 工作流 `.github/workflows/linux-ci.yml` 自动执行测试、冒烟与打包。冒烟测试会依次安装示例插件并打开插件管理/详情/权限/开发文档/HTML 面板、聊天页、关于页：
 - `SMOKE_WEB_CHECK`：验证 WebView 实际渲染 Markdown + KaTeX（`katex:1`、`AictMd`/`aictPush` 可用）；
 - `SMOKE_PANEL_CHECK`：在 WebKit 内真实执行 `AictPanel.getConfig()`、`storageSet/Get`、`call('echo')`，验证同步 XHR 桥与 token 鉴权；
 - `SMOKE_DOCS_CHECK`：验证插件开发文档 Markdown 渲染。

@@ -1,5 +1,5 @@
 name: Bug 反馈
-description: 报告一个可复现的问题（欢迎用英文补充）
+description: 报告一个可复现的问题（Linux 桌面版）
 title: "[Bug] "
 labels: ["bug"]
 body:
@@ -7,13 +7,14 @@ body:
     attributes:
       value: |
         感谢反馈！请先搜索是否已有相同 Issue。
-        **请勿粘贴 API Key、密码或其他敏感信息**，日志与截图请先打码。
+        本模板用于 **Linux 桌面版（`AICT_Linux` 分支）**；Android 版问题请在 `main` 分支反馈。
+        **请勿粘贴 API Key、主密码、`secrets.enc` 或其他敏感信息**，日志与截图请先打码。
   - type: textarea
     id: what-happened
     attributes:
       label: 问题描述
       description: 发生了什么？你期望发生什么？
-      placeholder: 例：发送带图片的消息后，应用闪退 / 模型没有拿到图片。
+      placeholder: 例：打开插件 HTML 面板后空白 / 发送带图片的消息后应用退出。
     validations:
       required: true
   - type: textarea
@@ -31,16 +32,32 @@ body:
     attributes:
       label: AICT 版本
       description: 设置 → 关于 中查看
-      placeholder: v5.1.0
+      placeholder: v6.0.0-linux
     validations:
       required: true
   - type: input
-    id: android
+    id: environment
     attributes:
-      label: 设备与系统
-      placeholder: 例：Pixel 8 / Android 15；或模拟器型号
+      label: Linux 发行版与桌面环境
+      placeholder: 例：Ubuntu 24.04 / GNOME 46 / Wayland；或 Arch / KDE Plasma 6 / X11
     validations:
       required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: 安装方式
+      options:
+        - .deb（apt install / dpkg -i）
+        - 便携 tar.gz
+        - 从源码构建（./gradlew -p linux）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: gtk-versions
+    attributes:
+      label: GTK / libadwaita / WebKitGTK 版本（可选）
+      placeholder: 例：GTK 4.14.5 / libadwaita 1.5.0 / WebKitGTK 6.0
   - type: dropdown
     id: protocol
     attributes:
@@ -62,21 +79,23 @@ body:
     id: logs
     attributes:
       label: 日志、错误信息或截图
-      description: 可粘贴错误提示、插件日志或界面截图（请打码 Key 与隐私内容，或直接拖拽图片到此处）
+      description: 可粘贴终端输出、插件日志或界面截图（请打码 Key 与隐私内容，或直接拖拽图片到此处）；可附 `--smoke` 输出
       render: text
   - type: dropdown
-    id: context-feature
+    id: area
     attributes:
       label: 可能相关的功能
       multiple: true
       options:
+        - 安装 / 启动 / 打包
+        - 界面 / 主题 / 输入
         - 协议 / 流式输出
         - 工具调用 / run_js / 草稿工作流
-        - 多模态附件
+        - 多模态附件 / 录音
         - 上下文管理 / 摘要
-        - 会话搜索 / 导入导出
-        - 插件
-        - 界面 / 设置
+        - 会话搜索 / 导入导出 / 多选
+        - 插件 / 面板 / 权限
+        - Markdown / 公式 / SVG 渲染
         - 其他
   - type: checkboxes
     id: checks
@@ -86,4 +105,6 @@ body:
         - label: 我已搜索过现有 Issue，没有发现重复问题
           required: true
         - label: 我已确认内容中不包含 API Key 等敏感信息
+          required: true
+        - label: 我反馈的是 Linux 桌面版（`AICT_Linux` 分支）问题
           required: true
