@@ -3,6 +3,8 @@ package com.aichat.terminal
 import com.aichat.terminal.data.AttachmentType
 import com.aichat.terminal.platform.MediaLinux
 import kotlinx.coroutines.runBlocking
+import org.bytedeco.javacv.FFmpegFrameRecorder
+import org.bytedeco.javacv.Java2DFrameConverter
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,6 +102,39 @@ class MediaLinuxTest {
     fun importVideoRejectsNonMp4() = runBlocking {
         val bad = File(root, "clip.mkv").apply { writeBytes(ByteArray(64)) }
         assertTrue(media.importVideo(bad.toPath(), dir).isFailure)
+    }
+
+    @Test
+    fun importVideoReadsMp4Duration() = runBlocking {
+        val mp4 = createSampleMp4(File(root, "clip.mp4"))
+        val att = media.importVideo(mp4.toPath(), dir).getOrThrow()
+        assertEquals(AttachmentType.VIDEO, att.type)
+        assertEquals("video/mp4", att.mime)
+        assertEquals("clip.mp4", att.name)
+        assertTrue("MP4 时长应约为 1000ms，实际 ${att.durationMs}", att.durationMs in 600L..1400L)
+        assertTrue(File(att.path).isFile)
+    }
+
+    private fun createSampleMp4(file: File): File {
+        val recorder = FFmpegFrameRecorder(file, 64, 64)
+        recorder.format = "mp4"
+        recorder.videoCodec = org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MPEG4
+        recorder.frameRate = 10.0
+        recorder.setVideoBitrate(200_000)
+        recorder.start()
+        try {
+            val converter = Java2DFrameConverter()
+            val img = BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB)
+            val g = img.createGraphics()
+            g.color = Color(40, 120, 200)
+            g.fillRect(0, 0, 64, 64)
+            g.dispose()
+            repeat(10) { recorder.record(converter.convert(img)) }
+        } finally {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+        return file
     }
 
     private fun wavHeader(dataLen: Int, sampleRate: Int): ByteArray {

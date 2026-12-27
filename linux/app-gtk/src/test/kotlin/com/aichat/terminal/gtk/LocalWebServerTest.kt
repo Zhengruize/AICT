@@ -151,27 +151,34 @@ class LocalWebServerTest {
         assertEquals(200, asset.statusCode())
         assertTrue(asset.body().contains("panel loaded"))
 
+        // 鉴权：缺少或错误的 token 应被拒绝
+        assertEquals(403, get("/api/panel/config?pluginId=$pid&panelId=main").statusCode())
+        assertEquals(403, get("/api/panel/config?pluginId=$pid&panelId=main&token=wrong").statusCode())
+        assertEquals(403, postJson("/api/panel/call", """{"pluginId":"$pid","panelId":"main","action":"echo","dataJson":"{}"}""").statusCode())
+        assertEquals(403, get("/plugin/wrongtoken/$pid/main/index.html").statusCode())
+
+        val token = server.token
         // 配置
-        val cfg = get("/api/panel/config?pluginId=$pid&panelId=main")
+        val cfg = get("/api/panel/config?pluginId=$pid&panelId=main&token=$token")
         assertEquals(200, cfg.statusCode())
         assertTrue(cfg.body().contains("\"foo\":\"bar\""))
 
         // 存储读写删
-        val setRes = postJson("/api/panel/storage/set", """{"pluginId":"$pid","panelId":"main","key":"k1","value":"v1"}""")
+        val setRes = postJson("/api/panel/storage/set", """{"token":"$token","pluginId":"$pid","panelId":"main","key":"k1","value":"v1"}""")
         assertEquals(200, setRes.statusCode())
-        val getRes = get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=k1")
+        val getRes = get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=k1&token=$token")
         assertEquals(200, getRes.statusCode())
         assertEquals("v1", getRes.body())
-        val missing = get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=nope")
+        val missing = get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=nope&token=$token")
         assertEquals(204, missing.statusCode())
-        val rmRes = postJson("/api/panel/storage/remove", """{"pluginId":"$pid","panelId":"main","key":"k1"}""")
+        val rmRes = postJson("/api/panel/storage/remove", """{"token":"$token","pluginId":"$pid","panelId":"main","key":"k1"}""")
         assertEquals(200, rmRes.statusCode())
-        assertEquals(204, get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=k1").statusCode())
+        assertEquals(204, get("/api/panel/storage/get?pluginId=$pid&panelId=main&key=k1&token=$token").statusCode())
 
         // 调用面板处理器
         val call = postJson(
             "/api/panel/call",
-            """{"pluginId":"$pid","panelId":"main","action":"echo","dataJson":"{\"x\":42}"}""",
+            """{"token":"$token","pluginId":"$pid","panelId":"main","action":"echo","dataJson":"{\"x\":42}"}""",
         )
         assertEquals(200, call.statusCode())
         assertTrue(call.body().contains("\"ok\":true"))
@@ -179,7 +186,7 @@ class LocalWebServerTest {
         assertTrue(call.body().contains("42"))
 
         // 路径越权访问
-        val trav = get("/plugin/$pid/main/..%2F..%2Fplugin.json")
+        val trav = get("/plugin/$token/$pid/main/..%2F..%2Fplugin.json")
         assertTrue(trav.statusCode() == 403 || trav.statusCode() == 404)
         assertFalse(trav.body().contains("\"schemaVersion\""))
     }

@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.gnome.adw.Application
 import org.gnome.adw.ColorScheme
 import org.gnome.adw.StyleManager
@@ -30,7 +32,11 @@ fun main(args: Array<String>) {
 
     val repo = Repository(paths.dataDir, paths.configDir)
     val pluginManager = PluginManager(paths.dataDir)
-    val secrets = SecretStoreLinux(paths.configDir)
+    var shellRef: AppShell? = null
+    val secrets = SecretStoreLinux(
+        configDir = paths.configDir,
+        masterPassword = GtkMasterPasswordProvider { shellRef },
+    )
     val media = MediaLinux()
     val svgRenderer = SvgRendererBatik()
 
@@ -55,7 +61,15 @@ fun main(args: Array<String>) {
         if (shell == null) {
             val s = AppShell(app, vm, scope, paths, web)
             shell = s
+            shellRef = s
             val win = s.build()
+            // 后台预加载 API Key（若需主密码会弹出 GTK 密码框），避免在主线程同步等待
+            scope.launch(Dispatchers.IO) {
+                val deadline = System.currentTimeMillis() + 15_000
+                while (!vm.state.value.ready && System.currentTimeMillis() < deadline) delay(50)
+                vm.state.value.providers.forEach { runCatching { vm.apiKey(it.id) } }
+                vm.state.value.searchProviders.forEach { runCatching { vm.ownSearchKey(it.id) } }
+            }
             runCatching {
                 val scheme = when (vm.state.value.settings.themeMode) {
                     ThemeMode.LIGHT -> ColorScheme.FORCE_LIGHT
@@ -66,11 +80,16 @@ fun main(args: Array<String>) {
             }
             win.present()
             if (smoke) {
-                GLib.timeoutAddOnce(700, SourceOnceFunc { vm.newSession() })
-                GLib.timeoutAddOnce(1800, SourceOnceFunc { vm.openPlugins() })
-                GLib.timeoutAddOnce(2400, SourceOnceFunc { vm.back() })
-                GLib.timeoutAddOnce(3000, SourceOnceFunc { vm.openAbout() })
-                GLib.timeoutAddOnce(4200, SourceOnceFunc { app.quit() })
+                val zip = smokePluginZip()
+                GLib.timeoutAddOnce(600, SourceOnceFunc { vm.installPluginBytes(zip) })
+                GLib.timeoutAddOnce(1300, SourceOnceFunc { vm.openPlugins() })
+                GLib.timeoutAddOnce(1900, SourceOnceFunc { vm.openPluginDetail("com.aict.smoke") })
+                GLib.timeoutAddOnce(2500, SourceOnceFunc { vm.openPluginPermissions() })
+                GLib.timeoutAddOnce(3100, SourceOnceFunc { vm.openPluginDocs() })
+                GLib.timeoutAddOnce(4000, SourceOnceFunc { vm.openPluginPanel("com.aict.smoke", "main") })
+                GLib.timeoutAddOnce(5400, SourceOnceFunc { vm.newSession() })
+                GLib.timeoutAddOnce(7000, SourceOnceFunc { vm.openAbout() })
+                GLib.timeoutAddOnce(7800, SourceOnceFunc { app.quit() })
             }
         }
     }
@@ -80,4 +99,34 @@ fun main(args: Array<String>) {
     runCatching { web.close() }
     runCatching { vm.close() }
     runCatching { scope.cancel() }
+}
+
+/** 冒烟测试用示例插件（含配置、面板与面板处理器，用于验证 WebKit + AictPanel 同步桥）。 */
+private fun smokePluginZip(): ByteArray {
+    val manifest = """
+        {"schemaVersion":1,"id":"com.aict.smoke","name":"冒烟面板","version":"1.0.0","runtime":"js","entry":"main.js",
+         "permissions":["ui","storage"],
+         "settings":[{"key":"foo","label":"Foo","type":"text","default":"bar"}],
+         "panels":[{"id":"main","title":"冒烟面板","entry":"ui/index.html"}]}
+    """.trimIndent()
+    val main = """
+        AICT.registerPanelHandler("main", function (action, data, ctx) {
+          if (action === "echo") { return JSON.stringify({ got: (data && data.x) || 0, foo: ctx.config.foo }); }
+          return { ok: true };
+        });
+    """.trimIndent()
+    val html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>smoke</title></head><body><h1>smoke panel</h1></body></html>"
+    val bos = java.io.ByteArrayOutputStream()
+    java.util.zip.ZipOutputStream(bos).use { zos ->
+        for ((name, content) in listOf(
+            "plugin.json" to manifest,
+            "main.js" to main,
+            "ui/index.html" to html,
+        )) {
+            zos.putNextEntry(java.util.zip.ZipEntry(name))
+            zos.write(content.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+    }
+    return bos.toByteArray()
 }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AICT
+GenericName=AI Chat Terminal
+Comment=Local-first AI chat terminal with multi-protocol API, tools and plugins
+Exec=aict
+Icon=aict
+Terminal=false
+Categories=Network;Chat;Utility;
+StartupNotify=true
+StartupWMClass=com.aichat.terminal.gtk
+Keywords=AI;Chat;LLM;OpenAI;Anthropic;

@@ -259,11 +259,17 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
     val original = vm.state.value.providers.firstOrNull { it.id == providerId }
         ?: return PageInstance(errorPage("提供商不存在", "找不到 id=$providerId 的提供商"))
     var models = original.models.toMutableList()
-    val savedKey = runCatching { vm.apiKey(providerId) }.getOrDefault("")
 
     val nameEntry = entry(original.name, "提供商名称")
     val baseUrlEntry = entry(original.baseUrl, "https://api.example.com/v1")
-    val apiKeyEntry = entry(savedKey, "API Key", password = true)
+    val apiKeyEntry = entry("", "API Key", password = true)
+    // 异步读取 Key（可能触发 GTK 主密码弹窗），避免在 GTK 主线程阻塞
+    scope.launch(Dispatchers.IO) {
+        val k = runCatching { vm.apiKey(providerId) }.getOrDefault("")
+        if (k.isNotEmpty()) {
+            Ui.onMain { if (apiKeyEntry.text.isNullOrBlank()) apiKeyEntry.setText(k) }
+        }
+    }
     val headersArea = textArea(headersToText(original.headers), height = 76, monospace = true, wrap = false)
     val enabledSwitch = Switch().apply { setActive(original.enabled) }
     val protoList = StringList(arrayOf("OpenAI Chat", "OpenAI Responses", "Anthropic Messages"))
@@ -532,10 +538,15 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
     val scope = shell.scope
     val original = vm.state.value.searchProviders.firstOrNull { it.id == searchId }
         ?: return PageInstance(errorPage("搜索服务不存在", "找不到 id=$searchId 的搜索服务"))
-    val savedKey = runCatching { vm.ownSearchKey(searchId) }.getOrDefault("")
     val nameEntry = entry(original.name, "名称")
     val baseUrlEntry = entry(original.baseUrl, "搜索端点 URL")
-    val apiKeyEntry = entry(savedKey, "API Key", password = true)
+    val apiKeyEntry = entry("", "API Key", password = true)
+    scope.launch(Dispatchers.IO) {
+        val k = runCatching { vm.ownSearchKey(searchId) }.getOrDefault("")
+        if (k.isNotEmpty()) {
+            Ui.onMain { if (apiKeyEntry.text.isNullOrBlank()) apiKeyEntry.setText(k) }
+        }
+    }
     val paramsArea = textArea(original.params.ifBlank { "{}" }, height = 80, monospace = true, wrap = false)
     val maxResults = org.gnome.gtk.SpinButton(org.gnome.gtk.Adjustment(original.maxResults.toDouble(), 1.0, 20.0, 1.0, 5.0, 0.0), 1.0, 0).apply {
         setNumeric(true)

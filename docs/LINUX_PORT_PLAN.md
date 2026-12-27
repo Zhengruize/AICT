@@ -32,19 +32,27 @@ linux/
 ### 构建与验证
 
 ```bash
-# 全部单元测试（core 85 + platform-linux 26 + app-gtk 2 = 113 项）
+# 全部单元测试（core 85 + platform-linux 28 + app-gtk 2 = 115 项）
 ./gradlew -p linux test
 # 构建可执行发行目录
 ./gradlew -p linux :app-gtk:installDist
 # 启动桌面应用
 ./linux/app-gtk/build/install/app-gtk/bin/app-gtk
+# 构建 Linux 发布包（jlink 运行时 + 便携 tar.gz + .deb）
+./gradlew -p linux :app-gtk:packageLinux
+# 产物：linux/app-gtk/build/dist/aict-linux-6.0.0.tar.gz
+#       linux/app-gtk/build/dist/aict_6.0.0_amd64.deb
 # 无显示环境冒烟（Xvfb）；容器内若禁用 user namespace 需关闭 WebKit 沙箱
 XDG_DATA_HOME=/tmp/aict/data XDG_CONFIG_HOME=/tmp/aict/config \
   WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
   xvfb-run -a ./linux/app-gtk/build/install/app-gtk/bin/app-gtk --smoke
 ```
 
-当前测试结果：**113 tests, 0 failures**。冒烟测试会依次打开聊天页（WebView 实际渲染 Markdown + KaTeX，校验 `AictMd`/`aictPush`/公式节点）、插件页、关于页并正常退出。
+当前测试结果：**115 tests, 0 failures**。冒烟测试会依次安装示例插件并打开插件管理/详情/权限/开发文档/HTML 面板、聊天页、关于页：
+- `SMOKE_WEB_CHECK`：验证 WebView 实际渲染 Markdown + KaTeX（`katex:1`、`AictMd`/`aictPush` 可用）；
+- `SMOKE_PANEL_CHECK`：在 WebKit 内真实执行 `AictPanel.getConfig()`、`storageSet/Get`、`call('echo')`，验证同步 XHR 桥与 token 鉴权；
+- `SMOKE_DOCS_CHECK`：验证插件开发文档 Markdown 渲染。
+打包后的 tar.gz 与 .deb 内的 jlink 运行时均用同一 `--smoke` 验证通过。
 
 ## 3. 已落地的关键决策
 
@@ -61,26 +69,30 @@ XDG_DATA_HOME=/tmp/aict/data XDG_CONFIG_HOME=/tmp/aict/config \
 | 插件 `app.info` | 兼容旧字段：`packageName=com.aichat.terminal`、`sdkInt=0`、`filesDir`/`pluginsDir` 为 XDG 实际路径，新增 `platform="linux"` |
 | 界面技术路线 | GTK4 + libadwaita（Java-GI `gtk`/`adw`/`webkit` 0.12.2）；`AdwNavigationSplitView` 侧栏 + `AdwNavigationView` 路由栈 |
 | Markdown / LaTeX | WebKitGTK 全量渲染：本地打包 `marked 15` + `KaTeX 0.16.22`（含字体，完全离线），`md.js` 处理 `$...$`/`$$...$$`/`\(...\)`/`\[...\]` |
-| 插件 HTML 面板 | WebKitGTK 内嵌 WebView；本地 HTTP 服务（127.0.0.1 随机端口）提供静态资源 + AictPanel 同步桥（`web/panel-bridge.js` 同步 XHR）；面板响应带 CSP `default-src 'self' ...; connect-src 'self'` 限制外联 |
+| 插件 HTML 面板 | WebKitGTK 内嵌 WebView；本地 HTTP 服务（127.0.0.1 随机端口）提供静态资源 + AictPanel 同步桥（`web/panel-bridge.js` 同步 XHR）；面板路径与桥接请求强制携带随机 `token`，面板响应带 CSP `default-src 'self' ...; connect-src 'self'` 限制外联 |
+| 主密码交互 | `GtkMasterPasswordProvider`：环境变量优先，否则在后台线程触发 GTK 主密码弹窗并缓存；API Key 读取改为后台异步预加载，避免阻塞主线程 |
+| 对话多选 | 对话列表支持多选模式：全选/取消全选、批量导出 JSON、批量删除 |
+| 打包 | `:app-gtk:packageLinux`：jlink 运行时（75MB）+ 便携 tar.gz + `.deb`（含 `.desktop` 与 SVG 图标）；启动脚本带 `--enable-native-access=ALL-UNNAMED` |
 | 聊天页交互 | 消息内容/思考过程/工具卡片/素材 SVG/附件图片由 WebView 渲染；复制、编辑并分支、重新生成、外链通过 `window.webkit.messageHandlers.aict` 异步回传宿主 |
 
 ## 4. P1/P2 已完成的功能页
 
 - **主窗口**：AdwNavigationSplitView 侧栏（对话 / 提供商 / 设置）+ 右侧 NavigationView 路由栈；Toast 提示；全局插件弹窗（ask/confirm/input/select/multiSelect/info）与插件安装确认（SHA-256、权限与高风险提示）由状态流驱动。
-- **对话列表**：会话搜索（标题/内容/工具素材）、新建、打开、重命名、AI 生成标题、系统提示词与草稿模式、导出 JSON、删除、模型切换。
+- **对话列表**：会话搜索（标题/内容/工具素材）、新建、打开、重命名、AI 生成标题、系统提示词与草稿模式、导出 JSON、删除、模型切换；**多选模式**（全选/取消全选、批量导出、批量删除）。
 - **聊天页**：WebView 会话流（Markdown/LaTeX/思考折叠/工具卡片/素材/搜索来源/错误/用量），流式状态，附件添加（图片/PDF/文本/音频/视频自动识别）、录音（WavRecorder）、发送/停止、编辑并分支、重新生成、重命名/提示词/上下文与压缩/会话信息/导出/清空/删除/当前模型参数、工具与调用设置（搜索模式、调用方式、7 个工具开关、draft 开关）。
 - **提供商**：模型提供商列表（启用开关/编辑/删除/从模板新增）、联网搜索列表（当前切换/编辑/删除/新增 DeepSeek 与 Tavily）、插件自定义分类页；提供商编辑（名称/BaseURL/协议/API Key/请求头 JSON/启用/测试连接/拉取模型/模型增删改与能力、窗口、参数）；搜索服务编辑（名称/端点/Key/条数/参数/测试搜索/删除）。
 - **设置**：主题（跟随系统/浅色/深色 + 自定义主色 CSS）、全局系统提示词、AI 生成标题、最大工具轮次、draft 重试次数、上下文策略入口、导出全部/导入会话/清空全部会话、插件管理/权限/文档/关于入口。
 - **上下文与压缩**：自动压缩开关、保留轮数、软/硬阈值、预算计算展示、摘要模型选择（跟随当前模型或跨提供商指定）；会话内上下文面板（分区用量、编辑/清空摘要、立即压缩）。
-- **插件**：安装 zip（FileDialog → 确认框）、启用/停用、卸载、详情（配置表单 text/textarea/password/switch/number/select、工具/钩子/面板/动作/主题/提供商/协议/分类/IPC/日志）、权限矩阵与逐功能开关、恢复默认权限、插件开发文档（markdown 渲染）、HTML 面板（WebKitGTK + AictPanel 桥）。
+- **插件**：安装 zip（FileDialog → 确认框）、启用/停用、卸载、详情（配置表单 text/textarea/password/switch/number/select、工具/钩子/面板/动作/主题/提供商/协议/分类/IPC/日志）、权限矩阵与逐功能开关、恢复默认权限、插件开发文档（markdown 渲染）、HTML 面板（WebKitGTK + AictPanel 桥 + token 鉴权）。
 - **关于**：版本、技术栈、开源地址、许可证、隐私说明。
+- **打包**：`packageLinux` 产出 tar.gz 与 `.deb`（jlink 运行时、桌面文件、SVG 图标、LICENSE）。
 
 ## 5. 已知差异与后续（P3+）
 
-1. **DEX 插件**：Linux 端不支持，安装时明确报错；如需原生插件需另设计 JAR 插件格式（当前不做）。
-2. **主密码交互输入**：P1/P2 当前仅环境变量；GTK4 主密码弹窗可作为 `MasterPasswordProvider` 实现接入（未实现）。
+1. **DEX 插件**：Linux 端不支持，安装时明确报错（按既定决策拒绝）。
+2. **AppImage**：本机无 `appimagetool`，当前只产出 tar.gz 与 `.deb`；如需 AppImage 可后续在装有工具链的环境补充 Gradle 任务。
 3. **WebKit 沙箱**：普通桌面可正常工作；在禁用 user namespace 的容器/受限环境需设置 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`（未默认关闭沙箱）。
-4. **插件面板安全边界**：外部网络由 CSP 限制而非网络命名空间；AictPanel 为同源本地 HTTP 同步桥（127.0.0.1 随机端口），后续可加随机 token 鉴权。
-5. **未迁移的 Android 测试**：原仓库中依赖 Compose UI 的 20 个 Robolectric/UI 测试未迁移；对话列表多选批量删除/导出选中未实现；其余逻辑测试已迁移（core 85 + platform 26）。
-6. **打包与发布**：尚未做 jlink/AppImage/deb 打包、图标与桌面启动器；当前通过 `installDist` 运行。
-7. **系统依赖**：运行需要 GTK 4.14+、libadwaita 1.5+、WebKitGTK 6.0（`gir1.2-webkit-6.0` 对应库）、可选 `secret-tool`（libsecret）；Java 17+ 运行 core/platform，GTK 模块需要 Java 22+。
+4. **插件面板安全边界**：外部网络由 CSP 限制而非网络命名空间；AictPanel 为同源本地 HTTP 同步桥（127.0.0.1 随机端口 + 随机 token）。
+5. **未迁移的 Android 测试**：原仓库 20 个依赖 Compose UI 的 Robolectric/UI 测试未迁移（不适用于 GTK4），核心逻辑测试已迁移并新增平台/服务/桥接测试（core 85 + platform-linux 28 + app-gtk 2）。
+6. **交互覆盖**：GTK 页面通过 Xvfb 冒烟顺序打开验证（聊天 WebView、插件详情/权限/文档/面板、关于），但文件选择器/弹窗点击/主密码弹窗/真实麦克风录音仍缺少自动化点击测试，需要在桌面环境人工走查。
+7. **系统依赖**：运行需要 GTK 4.14+、libadwaita 1.5+、WebKitGTK 6.0、可选 `secret-tool`（libsecret）；运行时由包内 jlink（Java 25 模块）提供。

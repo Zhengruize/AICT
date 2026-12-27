@@ -10,10 +10,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.gnome.adw.AlertDialog
 import org.gnome.gtk.Align
-import org.gnome.gtk.Box
-import org.gnome.gtk.Button
+import org.gnome.gtk.CheckButton
 import org.gnome.gtk.Entry
-import org.gnome.gtk.Label
 import org.gnome.gtk.ListBox
 import org.gnome.gtk.ListBoxRow
 import org.gnome.gtk.Widget
@@ -33,6 +31,18 @@ class ChatsPage(private val shell: AppShell) {
     }
     private val emptyLabel = label("还没有对话，点击右上角「新对话」开始。", "dim-label", wrap = true)
     private val headerModelBtn = button("模型") { showModelPicker(shell) }
+    private val selectBtn = button("多选") { toggleSelecting() }.apply { addCssClass("flat") }
+    private val selectionInfo = label("已选 0 个").dim()
+    private val selectAllBtn = button("全选") { toggleSelectAll() }.apply { addCssClass("flat") }
+    private val exportSelectedBtn = button("导出选中") { exportSelected() }
+    private val deleteSelectedBtn = button("删除选中", "destructive-action") { deleteSelected() }
+    private val selectionBar = hbox(6).apply {
+        append(selectionInfo.apply { setHexpand(true) })
+        append(selectAllBtn)
+        append(exportSelectedBtn)
+        append(deleteSelectedBtn)
+        setVisible(false)
+    }
     private val body = vbox(8)
 
     private var rowIds = HashMap<Widget, String>()
@@ -40,6 +50,8 @@ class ChatsPage(private val shell: AppShell) {
     private var currentQuery = ""
     private var currentHits: List<SessionSearchHit> = emptyList()
     private var lastMetas: List<SessionMeta> = emptyList()
+    private var selecting = false
+    private val selectedIds = LinkedHashSet<String>()
 
     val widget: Widget = run {
         headerModelBtn.addCssClass("flat")
@@ -51,9 +63,11 @@ class ChatsPage(private val shell: AppShell) {
                     hbox(8).apply {
                         searchEntry.setHexpand(true)
                         append(searchEntry)
+                        append(selectBtn)
                         append(button("新对话", "suggested-action") { vm.newSession() })
                     },
                 )
+                append(selectionBar)
                 append(label("全部对话", "heading").margins(top = 6).alignStart())
                 append(scrolled(listBox).margins(top = 4))
                 append(emptyLabel.margins(top = 4))
@@ -63,12 +77,16 @@ class ChatsPage(private val shell: AppShell) {
         stateJob = vm.state.observe(scope) { st -> onState(st) }
         listBox.onRowActivated { row ->
             val id = rowIds[row] ?: return@onRowActivated
-            if (currentQuery.isNotBlank()) {
-                searchEntry.setText("")
-                currentQuery = ""
-                searchJob?.cancel()
+            if (selecting) {
+                toggleSelected(id)
+            } else {
+                if (currentQuery.isNotBlank()) {
+                    searchEntry.setText("")
+                    currentQuery = ""
+                    searchJob?.cancel()
+                }
+                vm.openSession(id)
             }
-            vm.openSession(id)
         }
         toolbar
     }
@@ -76,6 +94,79 @@ class ChatsPage(private val shell: AppShell) {
     fun dispose() {
         runCatching { stateJob?.cancel() }
         runCatching { searchJob?.cancel() }
+    }
+
+    private fun toggleSelecting() {
+        selecting = !selecting
+        if (!selecting) selectedIds.clear()
+        selectBtn.setLabel(if (selecting) "完成" else "多选")
+        selectionBar.setVisible(selecting)
+        updateSelectionBar()
+        renderList(lastMetas)
+    }
+
+    private fun toggleSelected(id: String) {
+        if (id in selectedIds) selectedIds.remove(id) else selectedIds.add(id)
+        updateSelectionBar()
+        renderList(lastMetas)
+    }
+
+    private fun toggleSelectAll() {
+        val ids = lastMetas.map { it.id }
+        if (ids.isNotEmpty() && ids.all { it in selectedIds }) {
+            selectedIds.clear()
+        } else {
+            selectedIds.clear()
+            selectedIds.addAll(ids)
+        }
+        updateSelectionBar()
+        renderList(lastMetas)
+    }
+
+    private fun updateSelectionBar() {
+        selectionInfo.setText("已选 ${selectedIds.size} 个")
+        val allSelected = lastMetas.isNotEmpty() && lastMetas.all { it.id in selectedIds }
+        selectAllBtn.setLabel(if (allSelected) "取消全选" else "全选")
+        exportSelectedBtn.setSensitive(selectedIds.isNotEmpty())
+        deleteSelectedBtn.setSensitive(selectedIds.isNotEmpty())
+    }
+
+    private fun exportSelected() {
+        if (selectedIds.isEmpty()) return
+        val ids = selectedIds.toSet()
+        scope.launch(Dispatchers.IO) {
+            val data = runCatching { vm.exportSelectedJson(ids) }.getOrNull()
+            Ui.onMain {
+                if (data == null) {
+                    shell.toast("导出失败")
+                } else {
+                    chooseSaveFile(shell.window, "导出选中的会话", "aict-selected-sessions.json") { file ->
+                        if (file != null) {
+                            runCatching { file.writeText(data) }
+                                .onSuccess { shell.toast("已导出 ${ids.size} 个会话：${file.absolutePath}") }
+                                .onFailure { shell.toast("导出失败：${it.message}") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun deleteSelected() {
+        if (selectedIds.isEmpty()) return
+        val ids = selectedIds.toSet()
+        confirmDialog(
+            shell.window,
+            "删除会话",
+            "将永久删除选中的 ${ids.size} 个会话及其全部消息，且无法恢复。",
+            confirmLabel = "删除",
+            destructive = true,
+        ) {
+            vm.deleteSessions(ids)
+            selectedIds.clear()
+            updateSelectionBar()
+            renderList(lastMetas)
+        }
     }
 
     private fun onQueryChanged(q: String) {
@@ -100,11 +191,15 @@ class ChatsPage(private val shell: AppShell) {
 
     private fun onState(st: AppUiState) {
         lastMetas = st.sessions
-        val (prov, model) = st.providers.firstOrNull { it.id == st.settings.currentProviderId } to
-            st.providers.firstOrNull { it.id == st.settings.currentProviderId }?.models?.firstOrNull { it.id == st.settings.currentModelId }
+        val provider = st.providers.firstOrNull { it.id == st.settings.currentProviderId }
+        val model = provider?.models?.firstOrNull { it.id == st.settings.currentModelId }
         headerModelBtn.setLabel(
-            if (prov != null && model != null) "${prov.name} · ${model.displayName}" else "选择模型",
+            if (provider != null && model != null) "${provider.name} · ${model.displayName}" else "选择模型",
         )
+        // 清理已被删除会话的选中态
+        val existing = st.sessions.map { it.id }.toSet()
+        selectedIds.retainAll(existing)
+        if (selecting) updateSelectionBar()
         if (currentQuery.isBlank()) {
             renderList(st.sessions)
         } else {
@@ -113,8 +208,11 @@ class ChatsPage(private val shell: AppShell) {
         }
     }
 
+    private fun selectionSig(): String =
+        if (selecting) "sel:${selectedIds.sorted().joinToString(",")}" else "nosel"
+
     private fun renderList(sessions: List<SessionMeta>) {
-        val sig = "list:" + sessions.joinToString { "${it.id}:${it.updatedAt}:${it.title}:${it.messageCount}:${it.tokens}:${it.preview}" }
+        val sig = "list:" + selectionSig() + ":" + sessions.joinToString { "${it.id}:${it.updatedAt}:${it.title}:${it.messageCount}:${it.tokens}:${it.preview}" }
         if (sig == lastListSignature) return
         lastListSignature = sig
         listBox.removeAll()
@@ -130,7 +228,7 @@ class ChatsPage(private val shell: AppShell) {
     }
 
     private fun renderHits(hits: List<SessionSearchHit>, query: String) {
-        val sig = "hits:$query:" + hits.joinToString { "${it.id}:${it.matchCount}:${it.title}" }
+        val sig = "hits:$query:" + selectionSig() + ":" + hits.joinToString { "${it.id}:${it.matchCount}:${it.title}" }
         if (sig == lastListSignature) return
         lastListSignature = sig
         listBox.removeAll()
@@ -163,16 +261,23 @@ class ChatsPage(private val shell: AppShell) {
             append(preview)
             append(metaLine)
         }
-        val menuBtn = iconButton("view-more-symbolic", "会话操作") { showSessionActions(meta) }
-        val row = ListBoxRow().apply {
-            setChild(
-                hbox(8).apply {
-                    margins(start = 8, end = 8, top = 8, bottom = 8)
-                    append(bodyBox)
-                    append(menuBtn)
-                },
-            )
+        val rowBox = hbox(8).apply {
+            margins(start = 8, end = 8, top = 8, bottom = 8)
+            if (selecting) {
+                val cb = CheckButton().apply {
+                    setActive(meta.id in selectedIds)
+                    setValign(Align.CENTER)
+                    onToggled {
+                        if (getActive()) selectedIds.add(meta.id) else selectedIds.remove(meta.id)
+                        updateSelectionBar()
+                    }
+                }
+                append(cb)
+            }
+            append(bodyBox)
+            if (!selecting) append(iconButton("view-more-symbolic", "会话操作") { showSessionActions(meta) })
         }
+        val row = ListBoxRow().apply { setChild(rowBox) }
         rowIds[row] = meta.id
         return row
     }

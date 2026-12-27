@@ -1,7 +1,8 @@
 (function () {
-  const cfg = window.__AICT_PANEL || { pluginId: "", panelId: "" };
+  const cfg = window.__AICT_PANEL || { pluginId: "", panelId: "", token: "" };
   const qs = (extra) => {
     let s = "?pluginId=" + encodeURIComponent(cfg.pluginId) + "&panelId=" + encodeURIComponent(cfg.panelId);
+    if (cfg.token) s += "&token=" + encodeURIComponent(cfg.token);
     if (extra) s += "&" + extra;
     return s;
   };
@@ -12,13 +13,16 @@
     xhr.send(body == null ? null : JSON.stringify(body));
     return xhr;
   }
+  function withToken(body) {
+    return Object.assign({ token: cfg.token }, body);
+  }
   function getJsonString(url) {
     const xhr = xhrSync("GET", url, null);
     if (xhr.status >= 200 && xhr.status < 300) return xhr.responseText;
     throw new Error(xhr.responseText || ("HTTP " + xhr.status));
   }
   function postJson(url, body) {
-    const xhr = xhrSync("POST", url, body);
+    const xhr = xhrSync("POST", url, withToken(body));
     if (xhr.status >= 200 && xhr.status < 300) return xhr.responseText;
     throw new Error(xhr.responseText || ("HTTP " + xhr.status));
   }

@@ -3,6 +3,7 @@ package com.aichat.terminal
 import com.aichat.terminal.platform.Keyring
 import com.aichat.terminal.platform.MasterPasswordProvider
 import com.aichat.terminal.platform.SecretStoreLinux
+import com.aichat.terminal.platform.SecretToolKeyring
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,5 +139,47 @@ class SecretStoreLinuxTest {
         store.put("p1", "sk-fallback")
         assertTrue(File(root, "secrets.enc").isFile)
         assertEquals("sk-fallback", store.get("p1"))
+    }
+
+    @Test
+    fun secretToolKeyringStoresReadsAndClears() {
+        val bin = File(root, "bin").apply { mkdirs() }
+        val keyDir = File(root, "keys").apply { mkdirs() }
+        val tool = File(bin, "secret-tool")
+        tool.writeText(
+            """
+            #!/bin/sh
+            DIR="${keyDir.absolutePath}"
+            CMD="${'$'}1"
+            shift
+            ID=""
+            while [ ${'$'}# -gt 0 ]; do
+              if [ "${'$'}1" = "provider" ]; then ID="${'$'}2"; shift 2; else shift; fi
+            done
+            case "${'$'}CMD" in
+              store) cat > "${'$'}DIR/${'$'}ID"; exit 0 ;;
+              lookup) if [ -f "${'$'}DIR/${'$'}ID" ]; then cat "${'$'}DIR/${'$'}ID"; exit 0; else exit 1; fi ;;
+              clear) rm -f "${'$'}DIR/${'$'}ID"; exit 0 ;;
+            esac
+            exit 2
+            """.trimIndent() + "\n",
+        )
+        tool.setExecutable(true)
+
+        val keyring = SecretToolKeyring(command = tool.absolutePath)
+        assertTrue(keyring.available)
+        val store = SecretStoreLinux(
+            configDir = root,
+            masterPassword = MasterPasswordProvider { null },
+            keyring = keyring,
+        )
+        store.put("p1", "sk-keyring")
+        assertTrue(File(keyDir, "p1").isFile)
+        assertEquals("sk-keyring", store.get("p1"))
+        assertFalse("使用密钥环时不应降级写加密文件", File(root, "secrets.enc").exists())
+
+        store.remove("p1")
+        assertEquals("", store.get("p1"))
+        assertFalse(File(keyDir, "p1").exists())
     }
 }

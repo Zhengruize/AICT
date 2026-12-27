@@ -24,6 +24,9 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var server: HttpServer? = null
 
+    /** 面板与面板 API 的访问令牌（仅本进程生成的随机值，拼入面板路径并随桥接请求携带）。 */
+    internal val token: String = java.util.UUID.randomUUID().toString().replace("-", "")
+
     var port: Int = 0
         private set
 
@@ -42,7 +45,7 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
     val docsUrl: String get() = "http://127.0.0.1:$port/web/docs.html"
 
     fun panelUrl(pluginId: String, panelId: String, file: File): String =
-        "http://127.0.0.1:$port/plugin/${enc(pluginId)}/${enc(panelId)}/${enc(file.name)}"
+        "http://127.0.0.1:$port/plugin/$token/${enc(pluginId)}/${enc(panelId)}/${enc(file.name)}"
 
     override fun close() {
         runCatching { server?.stop(0) }
@@ -89,16 +92,17 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
     }
 
     private fun handlePanelApi(ex: HttpExchange, path: String) {
+        val q = query(ex)
         when (path) {
             "/api/panel/config" -> {
-                val q = query(ex)
+                if (q["token"] != token) return sendText(ex, 403, "forbidden")
                 val pid = q["pluginId"].orEmpty()
                 if (pid.isEmpty()) return sendText(ex, 400, "缺少 pluginId")
                 val cfg = vm.pluginPanelConfigJson(pid)
                 sendText(ex, 200, cfg, "application/json; charset=utf-8")
             }
             "/api/panel/storage/get" -> {
-                val q = query(ex)
+                if (q["token"] != token) return sendText(ex, 403, "forbidden")
                 val pid = q["pluginId"].orEmpty()
                 val key = q["key"].orEmpty()
                 val value = vm.pluginPanelStorageGet(pid, key)
@@ -111,16 +115,19 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
             }
             "/api/panel/storage/set" -> {
                 val obj = bodyJson(ex)
+                if (obj.str("token") != token) return sendText(ex, 403, "forbidden")
                 vm.pluginPanelStorageSet(obj.str("pluginId"), obj.str("key"), obj.str("value"))
                 sendText(ex, 200, "ok")
             }
             "/api/panel/storage/remove" -> {
                 val obj = bodyJson(ex)
+                if (obj.str("token") != token) return sendText(ex, 403, "forbidden")
                 vm.pluginPanelStorageRemove(obj.str("pluginId"), obj.str("key"))
                 sendText(ex, 200, "ok")
             }
             "/api/panel/call" -> {
                 val obj = bodyJson(ex)
+                if (obj.str("token") != token) return sendText(ex, 403, "forbidden")
                 val out = vm.pluginPanelInvoke(
                     obj.str("pluginId"),
                     obj.str("panelId"),
@@ -131,11 +138,13 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
             }
             "/api/panel/log" -> {
                 val obj = bodyJson(ex)
+                if (obj.str("token") != token) return sendText(ex, 403, "forbidden")
                 vm.pluginPanelLog(obj.str("pluginId"), obj.str("message"))
                 sendText(ex, 200, "ok")
             }
             "/api/panel/notify" -> {
                 val obj = bodyJson(ex)
+                if (obj.str("token") != token) return sendText(ex, 403, "forbidden")
                 vm.pluginPanelNotify(obj.str("message"))
                 sendText(ex, 200, "ok")
             }
@@ -144,11 +153,12 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
     }
 
     private fun servePanelFile(ex: HttpExchange, path: String) {
-        val parts = path.removePrefix("/plugin/").split('/', limit = 3)
-        if (parts.size < 3) return sendText(ex, 404, "not found")
-        val pluginId = dec(parts[0])
-        val panelId = dec(parts[1])
-        val rest = dec(parts[2])
+        val parts = path.removePrefix("/plugin/").split('/', limit = 4)
+        if (parts.size < 4) return sendText(ex, 404, "not found")
+        if (parts[0] != token) return sendText(ex, 403, "forbidden")
+        val pluginId = dec(parts[1])
+        val panelId = dec(parts[2])
+        val rest = dec(parts[3])
         val panelFile = vm.pluginPanelFile(pluginId, panelId) ?: return sendText(ex, 404, "panel not found")
         val root = panelFile.parentFile?.canonicalFile ?: return sendText(ex, 404, "panel root missing")
         val target = runCatching { File(root, rest).canonicalFile }.getOrNull() ?: return sendText(ex, 400, "bad path")
@@ -159,7 +169,7 @@ class LocalWebServer(private val vm: AppViewModel) : AutoCloseable {
         val ext = target.extension.lowercase()
         if (ext == "html" || ext == "htm") {
             val raw = target.readText(Charsets.UTF_8)
-            val inject = "<script>window.__AICT_PANEL={pluginId:${jsString(pluginId)},panelId:${jsString(panelId)}};</script>" +
+            val inject = "<script>window.__AICT_PANEL={pluginId:${jsString(pluginId)},panelId:${jsString(panelId)},token:${jsString(token)}};</script>" +
                 "<script src=\"/web/panel-bridge.js\"></script>"
             val html = injectIntoHead(raw, inject)
             sendBytes(

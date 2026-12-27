@@ -451,7 +451,14 @@ fun createPluginDocsPage(shell: AppShell): PageInstance {
     toolbar.addTopBar(header)
     toolbar.setContent(bridge.view.apply { setHexpand(true); setVexpand(true) })
     bridge.load(shell.web.docsUrl) {
-        bridge.evaluate("window.aictSetMarkdown(${JsonPrimitive(docs)});")
+        val setScript = "window.aictSetMarkdown(${JsonPrimitive(docs)});"
+        if (System.getProperty("AICT_SMOKE") == "1") {
+            bridge.evalResult(
+                "(() => { $setScript return JSON.stringify({len: document.getElementById('doc').innerText.length, hasSet: typeof window.aictSetMarkdown}); })()",
+            ) { res -> println("SMOKE_DOCS_CHECK=$res") }
+        } else {
+            bridge.evaluate(setScript)
+        }
     }
     return PageInstance(toolbar)
 }
@@ -478,6 +485,12 @@ fun createPluginPanelPage(shell: AppShell, pluginId: String, panelId: String): P
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)
     toolbar.setContent(bridge.view.apply { setHexpand(true); setVexpand(true) })
-    bridge.load(shell.web.panelUrl(pluginId, panelId, file))
+    bridge.load(shell.web.panelUrl(pluginId, panelId, file)) {
+        if (System.getProperty("AICT_SMOKE") == "1") {
+            bridge.evalResult(
+                """(function(){try{var cfg=AictPanel.getConfig();AictPanel.storageSet('smoke_k','smoke_v');var v=AictPanel.storageGet('smoke_k');var r=AictPanel.call('echo', JSON.stringify({x:7}));AictPanel.storageRemove('smoke_k');return JSON.stringify({ok:true,cfg:cfg,v:v,r:r});}catch(e){return JSON.stringify({ok:false,error:String(e&&e.message||e)});}})()""",
+            ) { res -> println("SMOKE_PANEL_CHECK=$res") }
+        }
+    }
     return PageInstance(toolbar)
 }
