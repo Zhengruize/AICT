@@ -180,6 +180,22 @@ fun Widget.alignStart(): Widget = apply {
     setValign(Align.START)
 }
 
+/** 将页面内容限制在可阅读宽度内并居中（libadwaita Clamp）。 */
+fun clampContent(child: Widget, maxWidth: Int = 760): org.gnome.adw.Clamp =
+    org.gnome.adw.Clamp().apply {
+        setMaximumSize(maxWidth)
+        setTighteningThreshold((maxWidth - 80).coerceAtLeast(280))
+        setHexpand(true)
+        setHalign(Align.FILL)
+        setChild(child)
+    }
+
+fun iconImage(iconName: String, size: Int = 16): org.gnome.gtk.Image =
+    org.gnome.gtk.Image().apply {
+        setFromIconName(iconName)
+        setPixelSize(size)
+    }
+
 fun Label.dim(): Label = apply { addCssClass("dim-label") }
 
 fun Button.suggested(): Button = apply { addCssClass("suggested-action") }
@@ -190,7 +206,7 @@ fun Button.flat(): Button = apply { addCssClass("flat") }
 
 fun page(title: String, content: Widget, headerEnd: List<Widget> = emptyList(), onBack: (() -> Unit)? = null): ToolbarView {
     val header = HeaderBar().apply {
-        setTitleWidget(label(title, "title-3"))
+        setTitleWidget(label(title, "title"))
         if (onBack != null) {
             packStart(iconButton("go-previous-symbolic", "返回", onBack))
         }
@@ -215,7 +231,7 @@ fun showDialog(
     dialog.setContentWidth(width)
     dialog.setContentHeight(height)
     val header = HeaderBar()
-    header.setTitleWidget(label(title, "title-3"))
+    header.setTitleWidget(label(title, "title"))
     header.packEnd(iconButton("window-close-symbolic", "关闭") { dialog.close() })
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)

@@ -24,6 +24,9 @@ import org.gnome.gtk.Align
 import org.gnome.gtk.Box
 import org.gnome.gtk.Button
 import org.gnome.gtk.Label
+import org.gnome.gtk.ListBox
+import org.gnome.gtk.ListBoxRow
+import org.gnome.gtk.SelectionMode
 import org.gnome.gtk.Stack
 import org.gnome.gtk.Widget
 
@@ -54,7 +57,13 @@ class AppShell(
     private lateinit var navView: NavigationView
     private lateinit var rootPage: NavigationPage
     private lateinit var rootStack: Stack
-    private val sidebarButtons = LinkedHashMap<Tab, Button>()
+    private val sidebarList = ListBox().apply {
+        addCssClass("navigation-sidebar")
+        setSelectionMode(SelectionMode.SINGLE)
+        setActivateOnSingleClick(true)
+        setVexpand(true)
+    }
+    private val sidebarRows = LinkedHashMap<Tab, ListBoxRow>()
     private var syncingTab = false
 
     private val routeStack = ArrayList<String>()
@@ -71,7 +80,8 @@ class AppShell(
     fun build(): ApplicationWindow {
         val win = ApplicationWindow(app)
         win.setTitle("AICT")
-        win.setDefaultSize(1200, 820)
+        win.setDefaultSize(1160, 780)
+        win.setSizeRequest(900, 600)
 
         rootStack = Stack()
         rootStack.addNamed(chatsPage.widget, "chats")
@@ -83,20 +93,45 @@ class AppShell(
         rootPage.setTag("root")
         navView.add(rootPage)
         routeStack.add("root")
+        // 处理 NavigationView 自带的返回按钮/手势：同步清理页面栈并回退 ViewModel 路由
+        navView.onPopped { page ->
+            val key = page?.getTag() ?: return@onPopped
+            val idx = routeStack.indexOf(key)
+            if (idx >= 0) {
+                while (routeStack.size - 1 >= idx) {
+                    val k = routeStack.removeAt(routeStack.lastIndex)
+                    val active = activePages.lastOrNull { it.key == k }
+                    if (active != null) {
+                        activePages.remove(active)
+                        runCatching { active.instance.dispose() }
+                    }
+                }
+                runCatching { vm.back() }
+            }
+        }
 
-        val sidebarContent = vbox(4).apply {
-            margins(start = 8, end = 8, top = 8, bottom = 8)
-            append(sidebarButton(Tab.CHATS, "对话"))
-            append(sidebarButton(Tab.PROVIDERS, "提供商"))
-            append(sidebarButton(Tab.SETTINGS, "设置"))
+        sidebarList.apply {
+            margins(start = 6, end = 6, top = 6, bottom = 6)
+            append(sidebarRow(Tab.CHATS, "chat-message-new-symbolic", "对话"))
+            append(sidebarRow(Tab.PROVIDERS, "network-server-symbolic", "提供商"))
+            append(sidebarRow(Tab.SETTINGS, "preferences-system-symbolic", "设置"))
+            onRowActivated { row ->
+                if (syncingTab) return@onRowActivated
+                sidebarRows.entries.firstOrNull { it.value == row }?.key?.let { selectTab(it) }
+            }
+        }
+        val sidebarContent = vbox(0).apply {
+            setVexpand(true)
+            append(sidebarList)
             append(
-                label("v6.0.0 · GTK4", "caption").dim().margins(start = 8, top = 16).alignStart(),
+                label("AICT 6.0.0 · GTK4", "caption").dim()
+                    .margins(start = 14, end = 14, top = 8, bottom = 12).alignStart(),
             )
         }
         val sidebarToolbar = ToolbarView().apply {
             addTopBar(
                 HeaderBar().apply {
-                    setTitleWidget(label("AICT", "title-3"))
+                    setTitleWidget(label("AICT", "title"))
                 },
             )
             setContent(sidebarContent)
@@ -107,9 +142,9 @@ class AppShell(
         val split = NavigationSplitView().apply {
             setSidebar(sidebarPage)
             setContent(NavigationPage(navView, "AICT"))
-            setMinSidebarWidth(180.0)
+            setMinSidebarWidth(200.0)
             setMaxSidebarWidth(240.0)
-            setSidebarWidthFraction(0.22)
+            setSidebarWidthFraction(0.2)
         }
 
         toastOverlay = ToastOverlay()
@@ -128,12 +163,21 @@ class AppShell(
         return win
     }
 
-    private fun sidebarButton(tab: Tab, title: String): Button {
-        val btn = button(title) { selectTab(tab) }
-        btn.addCssClass("flat")
-        btn.setHalign(Align.FILL)
-        sidebarButtons[tab] = btn
-        return btn
+    private fun sidebarRow(tab: Tab, iconName: String, title: String): ListBoxRow {
+        val row = ListBoxRow().apply {
+            setActivatable(true)
+            setSelectable(true)
+            setChild(hbox(10).apply {
+                margins(start = 10, end = 10, top = 8, bottom = 8)
+                append(iconImage(iconName, 16))
+                append(label(title).apply {
+                    setHexpand(true)
+                    setHalign(Align.START)
+                })
+            })
+        }
+        sidebarRows[tab] = row
+        return row
     }
 
     private fun selectTab(tab: Tab) {
@@ -167,12 +211,8 @@ class AppShell(
                 Tab.SETTINGS -> "设置"
             },
         )
-        sidebarButtons.forEach { (t, btn) ->
-            btn.setLabel((if (t == tab) "● " else "   ") + when (t) {
-                Tab.CHATS -> "对话"
-                Tab.PROVIDERS -> "提供商"
-                Tab.SETTINGS -> "设置"
-            })
+        sidebarRows[tab]?.let { row ->
+            if (sidebarList.getSelectedRow() != row) sidebarList.selectRow(row)
         }
         syncingTab = false
 
@@ -306,7 +346,7 @@ internal fun errorPage(title: String, message: String): Widget = page(
     title,
     vbox(10).apply {
         margins(start = 16, end = 16, top = 16, bottom = 16)
-        append(label(title, "title-3"))
+        append(label(title, "title"))
         append(label(message, wrap = true, selectable = true))
     },
 )

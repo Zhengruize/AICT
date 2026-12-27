@@ -40,7 +40,7 @@ class ChatPage(private val shell: AppShell, private val sessionId: String) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
 
     private val bridge = WebBridge { msg -> onJsMessage(msg) }
-    private val titleLabel = label("对话", "title-3")
+    private val titleLabel = label("对话", "title")
     private val modelButton = button("模型") { showModelPicker(shell) }.apply { addCssClass("flat") }
     private val contextButton = button("上下文") { showContextDialog(shell) }.apply { addCssClass("flat") }
     private val toolsButton = button("工具") { showToolSettings() }.apply { addCssClass("flat") }
@@ -99,7 +99,6 @@ class ChatPage(private val shell: AppShell, private val sessionId: String) {
 
     private fun bindHeader(toolbar: org.gnome.adw.ToolbarView) {
         val header = org.gnome.adw.HeaderBar()
-        header.packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
         header.setTitleWidget(titleLabel)
         listOf(modelButton, toolsButton, contextButton, moreButton).forEach { header.packEnd(it) }
         toolbar.addTopBar(header)

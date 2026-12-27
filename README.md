@@ -12,8 +12,8 @@
 
 **[⬇️ 下载 .deb 安装包](https://github.com/Zhengruize/AICT/releases/download/v6.0.0-linux/aict_6.0.0_amd64.deb)** · **[下载便携 tar.gz](https://github.com/Zhengruize/AICT/releases/download/v6.0.0-linux/aict-linux-6.0.0.tar.gz)** · 当前版本 **v6.0.0-linux** · [English README](README.en.md)
 
-> .deb SHA-256：`b581eb2235017c071396526ce5e61b1cc5ddf14974afad4883eccce325d00953`  
-> tar.gz SHA-256：`8dfcf9f93cac52d29041549b800816af929a3bebf063c89866aa9969e45cb4b3`  
+> .deb SHA-256：`f764d8f7868cd5cb894d9966f557ef6ca47702f3613d509f183b41f035dca840`  
+> tar.gz SHA-256：`6ef7461543f0df77102aaa906e96691944a67ae4410467735a16248032c9d74c`  
 > 校验文件：[SHA256SUMS](https://github.com/Zhengruize/AICT/releases/download/v6.0.0-linux/SHA256SUMS) · 版本说明：[v6.0.0-linux](https://github.com/Zhengruize/AICT/releases/tag/v6.0.0-linux)
 
 > 本分支（`AICT_Linux`）专注 **Linux 桌面版（GTK4 + libadwaita + WebKitGTK）**。Android 版本继续维护在 `main` 分支；仓库内 `app/` 等 Android 源码仅作为上游对照保留，Linux 构建/开发请看 [`linux/`](linux/)。

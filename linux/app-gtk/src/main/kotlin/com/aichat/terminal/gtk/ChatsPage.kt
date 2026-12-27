@@ -57,21 +57,20 @@ class ChatsPage(private val shell: AppShell) {
         headerModelBtn.addCssClass("flat")
         val toolbar = page(
             "对话",
-            body.apply {
-                margins(start = 10, end = 10, top = 8, bottom = 10)
+            scrolled(clampContent(body.apply {
+                margins(start = 18, end = 18, top = 14, bottom = 28)
                 append(
                     hbox(8).apply {
                         searchEntry.setHexpand(true)
                         append(searchEntry)
                         append(selectBtn)
-                        append(button("新对话", "suggested-action") { vm.newSession() })
                     },
                 )
                 append(selectionBar)
-                append(label("全部对话", "heading").margins(top = 6).alignStart())
-                append(scrolled(listBox).margins(top = 4))
-                append(emptyLabel.margins(top = 4))
-            },
+                append(label("全部对话", "heading").margins(top = 8).alignStart())
+                append(listBox.apply { setHexpand(true) }.margins(top = 4))
+                append(emptyLabel.margins(top = 6))
+            }, 920)),
             headerEnd = listOf(headerModelBtn, button("新对话", "suggested-action") { vm.newSession() }),
         )
         stateJob = vm.state.observe(scope) { st -> onState(st) }

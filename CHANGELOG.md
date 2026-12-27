@@ -16,6 +16,8 @@
 
 ### Changed
 - README、FAQ、技术参考、开发与测试、贡献指南、安全策略、路线图、Issue/PR 模板与 Release 说明全部改为 Linux 桌面版视角；Android 版文档与代码保留在 `main` 分支。
+- **桌面界面采用 libadwaita 原生组件重构**：设置、上下文与压缩、关于、提供商编辑、搜索服务编辑改用 `AdwPreferencesPage` / `PreferencesGroup` / `ActionRow` / `SwitchRow` / `EntryRow` / `SpinButton`；列表改用 `GtkListBox.boxed-list`；页面内容经 `AdwClamp` 限宽居中；侧栏改为带图标的 `navigation-sidebar` 列表。
+- 修复主题模式使用独立复选框（可同时勾选/取消后无选中）的问题，改为 `AdwComboRow` 单选；自定义主题色即时生效并自动计算前景对比色；修复推入页面出现两个返回按钮的问题，并让自带返回按钮与 ViewModel 路由栈保持同步；移除提供商页的分类圆点与重复「新对话」按钮。
 
 ### Tests
 - 迁移核心逻辑与插件/上下文/草稿/提问测试到 `linux/core` 与 `linux/platform-linux`，新增 Linux 平台行为、`secret-tool` 桥、MP4 时长、本地 Web 服务/token 鉴权/路径穿越等测试，共 **115 项**（core 85 + platform-linux 28 + app-gtk 2）。

@@ -83,6 +83,8 @@ tasks.register<Exec>("packageTar") {
     dependsOn(stageDist)
     val outDir = layout.buildDirectory.dir("dist").get().asFile
     val outFile = File(outDir, "aict-linux-$appVersion.tar.gz")
+    inputs.dir(distStageDir)
+    inputs.file(File(packagingDir, "launch.sh"))
     doFirst {
         outDir.mkdirs()
         if (outFile.exists()) outFile.delete()
@@ -95,6 +97,8 @@ tasks.register<Exec>("packageTar") {
 tasks.register<Exec>("packageDeb") {
     dependsOn(stageDist)
     val outDeb = layout.buildDirectory.file("dist/aict_${appVersion}_$debArch.deb").get().asFile
+    inputs.dir(distStageDir)
+    inputs.file(File(packagingDir, "build-deb.sh"))
     commandLine(
         "sh",
         File(packagingDir, "build-deb.sh").absolutePath,
@@ -122,6 +126,7 @@ tasks.register("packageChecksums") {
         }
         out.writeText(lines.joinToString("\n") + "\n")
     }
+    inputs.files(artifacts)
     outputs.file(out)
 }
 

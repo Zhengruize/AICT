@@ -11,12 +11,16 @@ import com.aichat.terminal.tools.plugin.pluginPermissionDesc
 import com.aichat.terminal.tools.plugin.pluginPermissionTitle
 import kotlinx.coroutines.Job
 import kotlinx.serialization.json.JsonPrimitive
+import org.gnome.adw.ActionRow
 import org.gnome.adw.Dialog
 import org.gnome.adw.HeaderBar
+import org.gnome.adw.PreferencesGroup
 import org.gnome.adw.ToolbarView
 import org.gnome.gtk.Align
 import org.gnome.gtk.CheckButton
 import org.gnome.gtk.DropDown
+import org.gnome.gtk.ListBox
+import org.gnome.gtk.SelectionMode
 import org.gnome.gtk.StringList
 import org.gnome.gtk.Switch
 import org.gnome.gtk.TextView
@@ -26,37 +30,38 @@ fun createPluginsPage(shell: AppShell): PageInstance {
     val vm = shell.vm
     var stateJob: Job? = null
     var lastSig = ""
-    val body = vbox(10).apply { margins(start = 14, end = 14, top = 10, bottom = 24) }
+    val body = vbox(12).apply { margins(start = 18, end = 18, top = 14, bottom = 28) }
 
     fun render(st: AppUiState) {
         val sig = st.plugins.joinToString("|") { p ->
-            "${p.id}:${p.enabled}:${p.error}:${p.manifest.version}:${p.manifest.name}"
+            "${p.id}:${p.enabled}:${p.error}:${p.manifest.version}:${p.manifest.name}:${p.manifest.description}:${p.manifest.author}:${p.tools.size}:${p.hooks.size}:${p.manifest.panels.size}:${p.providers.size}:${p.actions.size}:${p.themes.size}:${p.categories.size}"
         }
         if (sig == lastSig) return
         lastSig = sig
         body.clearChildren()
-        body.append(
-            label(
-                "插件运行在应用内：JS 插件使用 Rhino 沙箱；Linux 版暂不支持 DEX 原生插件。安装前会展示 SHA-256 指纹与所声明的权限，请只安装可信来源的插件。",
-                "dim-label",
-                wrap = true,
-            ),
-        )
         body.append(
             hbox(8).apply {
                 append(button("权限与功能管理") { vm.openPluginPermissions() })
                 append(button("插件开发文档") { vm.openPluginDocs() })
             },
         )
+        val group = PreferencesGroup().apply {
+            setTitle("已安装插件（${st.plugins.size}）")
+            setDescription("JavaScript 插件运行在 Rhino 沙箱中；Linux 版仅支持 JS 插件，DEX 插件会被拒绝。安装前会展示 SHA-256 指纹与权限，请只安装可信来源的插件。")
+        }
+        val list = ListBox().apply {
+            addCssClass("boxed-list")
+            setSelectionMode(SelectionMode.NONE)
+            setHexpand(true)
+        }
         if (st.plugins.isEmpty()) {
-            body.append(label("尚未安装插件，点击右上角「安装插件」选择插件 zip。", "dim-label", wrap = true))
-            return
+            list.append(ActionRow().apply {
+                setTitle("尚未安装插件")
+                setSubtitle("点击右上角「安装插件」选择插件 zip，或查看插件开发文档了解如何编写插件。")
+                setSubtitleLines(2)
+            })
         }
         st.plugins.forEach { info ->
-            val card = vbox(5).apply {
-                addCssClass("card")
-                margins(start = 12, end = 12, top = 10, bottom = 10)
-            }
             val sw = Switch().apply {
                 setActive(info.enabled)
                 setValign(Align.CENTER)
@@ -65,45 +70,43 @@ fun createPluginsPage(shell: AppShell): PageInstance {
                     true
                 }
             }
-            val head = hbox(8).apply {
-                val text = vbox(1).apply {
-                    setHexpand(true)
-                    append(label("${info.manifest.name}  v${info.manifest.version}", "heading").alignStart())
-                    append(label("${info.id} · ${info.manifest.runtime.uppercase()}" + if (info.manifest.author.isNotBlank()) " · ${info.manifest.author}" else "", "caption").dim().alignStart())
-                }
-                append(text)
-                append(button("详情") { vm.openPluginDetail(info.id) })
-                append(button("卸载") {
-                    confirmDialog(
-                        shell.window,
-                        "卸载插件",
-                        "将卸载插件「${info.manifest.name}」并删除其配置与私有存储。",
-                        confirmLabel = "卸载",
-                        destructive = true,
-                    ) { vm.uninstallPlugin(info.id) }
-                }.apply { addCssClass("flat") })
-                append(sw)
+            val subtitle = buildString {
+                append("${info.id} · ${info.manifest.runtime.uppercase()}")
+                if (info.manifest.author.isNotBlank()) append(" · ${info.manifest.author}")
+                if (info.manifest.description.isNotBlank()) append("\n${info.manifest.description}")
+                append(
+                    "\n工具 ${info.tools.size} · 钩子 ${info.hooks.size} · 面板 ${info.manifest.panels.size} · " +
+                        "提供商 ${info.providers.size} · 动作 ${info.actions.size} · 主题 ${info.themes.size} · 分类 ${info.categories.size}",
+                )
+                if (info.error != null) append("\n加载错误：${info.error}")
             }
-            card.append(head)
-            if (info.manifest.description.isNotBlank()) card.append(label(info.manifest.description, wrap = true))
-            if (info.error != null) {
-                card.append(label("加载错误：${info.error}", wrap = true).apply { addCssClass("error") })
+            val row = ActionRow().apply {
+                setTitle("${info.manifest.name}  v${info.manifest.version}")
+                setSubtitle(subtitle)
+                setSubtitleLines(5)
+                addSuffix(button("详情") { vm.openPluginDetail(info.id) }.apply { addCssClass("flat") })
+                addSuffix(
+                    button("卸载") {
+                        confirmDialog(
+                            shell.window,
+                            "卸载插件",
+                            "将卸载插件「${info.manifest.name}」并删除其配置与私有存储。",
+                            confirmLabel = "卸载",
+                            destructive = true,
+                        ) { vm.uninstallPlugin(info.id) }
+                    }.apply { addCssClass("flat") },
+                )
+                addSuffix(sw)
             }
-            card.append(
-                label(
-                    "工具 ${info.tools.size} · 钩子 ${info.hooks.size} · 面板 ${info.manifest.panels.size} · 提供商 ${info.providers.size}" +
-                        " · 动作 ${info.actions.size} · 主题 ${info.themes.size} · 分类 ${info.categories.size}",
-                    "caption",
-                ).dim(),
-            )
-            body.append(card)
+            list.append(row)
         }
+        group.add(list)
+        body.append(group)
     }
 
     stateJob = vm.state.observe(shell.scope) { st -> render(st) }
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
-        setTitleWidget(label("插件管理", "title-3"))
+        setTitleWidget(label("插件管理", "title"))
         packEnd(button("安装插件", "suggested-action") {
             chooseFile(shell.window, "选择插件 zip 包") { file ->
                 if (file != null) vm.inspectPluginPath(file.toPath())
@@ -112,7 +115,7 @@ fun createPluginsPage(shell: AppShell): PageInstance {
     }
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)
-    toolbar.setContent(scrolled(body).apply { setVexpand(true) })
+    toolbar.setContent(scrolled(clampContent(body, 820)).apply { setVexpand(true) })
     return PageInstance(toolbar) { runCatching { stateJob?.cancel() } }
 }
 
@@ -120,7 +123,7 @@ fun createPluginDetailPage(shell: AppShell, pluginId: String): PageInstance {
     val vm = shell.vm
     var stateJob: Job? = null
     var lastSig = ""
-    val titleLabel = label("插件详情", "title-3")
+    val titleLabel = label("插件详情", "title")
     val body = vbox(10).apply { margins(start = 14, end = 14, top = 10, bottom = 24) }
 
     fun render(st: AppUiState) {
@@ -302,12 +305,11 @@ fun createPluginDetailPage(shell: AppShell, pluginId: String): PageInstance {
 
     stateJob = vm.state.observe(shell.scope) { st -> render(st) }
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
         setTitleWidget(titleLabel)
     }
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)
-    toolbar.setContent(scrolled(body).apply { setVexpand(true) })
+    toolbar.setContent(scrolled(clampContent(body, 820)).apply { setVexpand(true) })
     return PageInstance(toolbar) { runCatching { stateJob?.cancel() } }
 }
 
@@ -423,12 +425,11 @@ fun createPluginPermissionsPage(shell: AppShell): PageInstance {
 
     stateJob = vm.state.observe(shell.scope) { st -> render(st) }
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
-        setTitleWidget(label("插件权限与功能", "title-3"))
+        setTitleWidget(label("插件权限与功能", "title"))
     }
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)
-    toolbar.setContent(scrolled(body).apply { setVexpand(true) })
+    toolbar.setContent(scrolled(clampContent(body, 820)).apply { setVexpand(true) })
     return PageInstance(toolbar) { runCatching { stateJob?.cancel() } }
 }
 
@@ -444,8 +445,7 @@ fun createPluginDocsPage(shell: AppShell): PageInstance {
         if (url.isNotBlank()) Ui.onMain { openUrl(url) }
     }
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { shell.vm.back() })
-        setTitleWidget(label("插件开发文档", "title-3"))
+        setTitleWidget(label("插件开发文档", "title"))
     }
     val toolbar = ToolbarView()
     toolbar.addTopBar(header)
@@ -476,8 +476,7 @@ fun createPluginPanelPage(shell: AppShell, pluginId: String, panelId: String): P
         if (url.isNotBlank()) Ui.onMain { openUrl(url) }
     }
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { shell.vm.back() })
-        setTitleWidget(label(panel?.title?.ifBlank { "插件面板" } ?: "插件面板", "title-3"))
+        setTitleWidget(label(panel?.title?.ifBlank { "插件面板" } ?: "插件面板", "title"))
         packEnd(iconButton("view-refresh-symbolic", "刷新") {
             bridge.load(shell.web.panelUrl(pluginId, panelId, file))
         })

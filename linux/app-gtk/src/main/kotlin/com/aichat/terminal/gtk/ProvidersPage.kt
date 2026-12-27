@@ -16,13 +16,21 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
+import org.gnome.adw.ActionRow
+import org.gnome.adw.ComboRow
 import org.gnome.adw.Dialog
+import org.gnome.adw.EntryRow
+import org.gnome.adw.PreferencesGroup
+import org.gnome.adw.PreferencesPage
+import org.gnome.adw.SwitchRow
 import org.gnome.adw.HeaderBar
 import org.gnome.adw.ToolbarView
 import org.gnome.gtk.Align
 import org.gnome.gtk.Button
 import org.gnome.gtk.CheckButton
 import org.gnome.gtk.DropDown
+import org.gnome.gtk.ListBox
+import org.gnome.gtk.SelectionMode
 import org.gnome.gtk.StringList
 import org.gnome.gtk.Switch
 import org.gnome.gtk.Widget
@@ -33,14 +41,13 @@ class ProvidersPage(private val shell: AppShell) {
     private val scope get() = shell.scope
     private var stateJob: Job? = null
     private var lastSig = ""
-    private val body = vbox(8).apply {
-        margins(start = 12, end = 12, top = 8, bottom = 12)
-        setVexpand(true)
+    private val body = vbox(12).apply {
+        margins(start = 18, end = 18, top = 14, bottom = 28)
     }
 
     val widget: Widget = run {
         stateJob = vm.state.observe(scope) { st -> onState(st) }
-        page("提供商", body)
+        page("提供商", scrolled(clampContent(body, 880)))
     }
 
     fun dispose() {
@@ -68,49 +75,76 @@ class ProvidersPage(private val shell: AppShell) {
         lastSig = sig
         body.clearChildren()
 
-        // 分类切换行
+        // 分类切换（libadwaita 分段标签）
         val tabs = listOf("models" to "模型", "search" to "搜索") + pluginCats.map { (pid, cid, title) ->
             "plugin:$pid:$cid" to title
         }
         val current = if (tabs.any { it.first == st.providersCategory }) st.providersCategory else "models"
-        body.append(
-            hbox(6).apply {
-                tabs.forEach { (id, title) ->
-                    val btn = button((if (id == current) "● " else "") + title) { vm.selectProvidersCategory(id) }
-                    if (id == current) btn.addCssClass("suggested-action") else btn.addCssClass("flat")
-                    append(btn)
+        val switcher = hbox(0).apply {
+            addCssClass("linked")
+            setHalign(Align.START)
+        }
+        var firstTab: org.gnome.gtk.ToggleButton? = null
+        tabs.forEach { (id, title) ->
+            val btn = org.gnome.gtk.ToggleButton().apply {
+                setLabel(title)
+                if (firstTab == null) firstTab = this else setGroup(firstTab)
+                setActive(id == current)
+                onToggled {
+                    if (getActive() && id != current) vm.selectProvidersCategory(id)
                 }
-            },
-        )
+            }
+            switcher.append(btn)
+        }
+        body.append(switcher)
 
         when {
             current == "models" -> renderModels(st)
             current == "search" -> renderSearch(st)
             current.startsWith("plugin:") -> {
                 val rest = current.removePrefix("plugin:")
-                val pid = rest.substringBefore(':')
-                val cid = rest.substringAfter(':', "")
-                renderPluginCategory(st, pid, cid)
+                renderPluginCategory(st, rest.substringBefore(':'), rest.substringAfter(':', ""))
             }
         }
     }
 
+    private fun sectionHeader(title: String, subtitle: String, action: Widget? = null): Widget =
+        hbox(12).apply {
+            val col = vbox(2).apply {
+                setHexpand(true)
+                append(label(title, "heading").alignStart())
+                append(label(subtitle, "caption").dim().alignStart())
+            }
+            append(col)
+            if (action != null) {
+                action.setValign(Align.CENTER)
+                append(action)
+            }
+        }
+
+    private fun boxedList(): ListBox = ListBox().apply {
+        addCssClass("boxed-list")
+        setSelectionMode(SelectionMode.NONE)
+        setHexpand(true)
+    }
+
     private fun renderModels(st: AppUiState) {
         body.append(
-            hbox(6).apply {
-                append(label("模型提供商", "heading").apply { setHexpand(true) })
-                append(button("新增提供商", "suggested-action") { showTemplatesPicker(shell) })
-            },
+            sectionHeader(
+                "模型提供商",
+                "共 ${st.providers.size} 个提供商；启用的会出现在模型选择中",
+                button("新增提供商", "suggested-action") { showTemplatesPicker(shell) },
+            ),
         )
-        val list = vbox(6)
+        val list = boxedList()
         if (st.providers.isEmpty()) {
-            list.append(label("还没有提供商，点击「新增提供商」从模板添加。", "dim-label", wrap = true))
+            list.append(ActionRow().apply {
+                setTitle("还没有提供商")
+                setSubtitle("点击右上角「新增提供商」从模板添加，或添加任意兼容端点。")
+                setSubtitleLines(2)
+            })
         }
         st.providers.forEach { p ->
-            val card = vbox(4).apply {
-                addCssClass("card")
-                margins(start = 10, end = 10, top = 8, bottom = 8)
-            }
             val enabled = Switch().apply {
                 setActive(p.enabled)
                 setValign(Align.CENTER)
@@ -119,20 +153,19 @@ class ProvidersPage(private val shell: AppShell) {
                     true
                 }
             }
-            val title = vbox(1).apply {
-                setHexpand(true)
-                append(label(p.name, "heading").alignStart())
-                val sub = "${p.protocol.fullName} · ${p.baseUrl.ifBlank { "（未填 Base URL）" }}" +
-                    if (p.pluginId.isNotBlank()) " · 插件提供" else ""
-                append(label(sub, "caption").dim().alignStart())
-                append(label("${p.models.size} 个模型" + if (p.id == st.settings.currentProviderId) " · 当前使用" else "", "caption").dim().alignStart())
-            }
-            card.append(
-                hbox(8).apply {
-                    append(title)
-                    append(button("编辑") { vm.openProviderEdit(p.id) })
-                    if (p.pluginId.isBlank()) {
-                        append(button("删除") {
+            val row = ActionRow().apply {
+                setTitle(p.name)
+                setSubtitleLines(2)
+                setSubtitle(buildString {
+                    append("${p.protocol.fullName} · ${p.baseUrl.ifBlank { "（未填 Base URL）" }}")
+                    if (p.pluginId.isNotBlank()) append(" · 插件提供")
+                    append("\n${p.models.size} 个模型")
+                    if (p.id == st.settings.currentProviderId) append(" · 当前使用")
+                })
+                addSuffix(button("编辑") { vm.openProviderEdit(p.id) }.apply { addCssClass("flat") })
+                if (p.pluginId.isBlank()) {
+                    addSuffix(
+                        button("删除") {
                             confirmDialog(
                                 shell.window,
                                 "删除提供商",
@@ -140,45 +173,51 @@ class ProvidersPage(private val shell: AppShell) {
                                 confirmLabel = "删除",
                                 destructive = true,
                             ) { vm.deleteProvider(p.id) }
-                        }.apply { addCssClass("flat") })
-                    }
-                    append(enabled)
-                },
-            )
-            list.append(card)
+                        }.apply { addCssClass("flat") },
+                    )
+                }
+                addSuffix(enabled)
+            }
+            list.append(row)
         }
-        body.append(scrolled(list).apply { setVexpand(true) })
+        body.append(list)
     }
 
     private fun renderSearch(st: AppUiState) {
         body.append(
-            hbox(6).apply {
-                append(label("联网搜索服务", "heading").apply { setHexpand(true) })
-                append(button("＋DeepSeek 搜索") { vm.addSearchProvider(SearchProviderKind.DEEPSEEK) })
-                append(button("＋Tavily") { vm.addSearchProvider(SearchProviderKind.TAVILY) })
-            },
+            sectionHeader(
+                "联网搜索服务",
+                "共 ${st.searchProviders.size} 个搜索服务；当前使用会用于 websearch 工具",
+                hbox(6).apply {
+                    append(button("＋ DeepSeek 搜索") { vm.addSearchProvider(SearchProviderKind.DEEPSEEK) })
+                    append(button("＋ Tavily") { vm.addSearchProvider(SearchProviderKind.TAVILY) })
+                },
+            ),
         )
-        val list = vbox(6)
+        val list = boxedList()
+        if (st.searchProviders.isEmpty()) {
+            list.append(ActionRow().apply {
+                setTitle("还没有搜索服务")
+                setSubtitle("可添加 DeepSeek 搜索或 Tavily，供模型在会话中按需调用。")
+                setSubtitleLines(2)
+            })
+        }
         st.searchProviders.forEach { sp ->
-            val card = vbox(4).apply {
-                addCssClass("card")
-                margins(start = 10, end = 10, top = 8, bottom = 8)
-            }
             val current = sp.id == st.settings.searchProviderId
-            val title = vbox(1).apply {
-                setHexpand(true)
-                append(label((if (current) "● " else "") + sp.name, "heading").alignStart())
-                append(label("${sp.kind.label} · ${sp.baseUrl}", "caption").dim().alignStart())
-                append(label("每次返回 ${sp.maxResults} 条" + if (current) " · 当前使用" else "", "caption").dim().alignStart())
-            }
-            card.append(
-                hbox(8).apply {
-                    append(title)
-                    if (!current) {
-                        append(button("设为当前") { vm.selectSearchProvider(sp.id) })
-                    }
-                    append(button("编辑") { vm.openSearchProviderEdit(sp.id) })
-                    append(button("删除") {
+            val row = ActionRow().apply {
+                setTitle(sp.name)
+                setSubtitleLines(2)
+                setSubtitle(buildString {
+                    append("${sp.kind.label} · ${sp.baseUrl}")
+                    append("\n每次返回 ${sp.maxResults} 条")
+                    if (current) append(" · 当前使用")
+                })
+                if (!current) {
+                    addSuffix(button("设为当前") { vm.selectSearchProvider(sp.id) }.apply { addCssClass("flat") })
+                }
+                addSuffix(button("编辑") { vm.openSearchProviderEdit(sp.id) }.apply { addCssClass("flat") })
+                addSuffix(
+                    button("删除") {
                         confirmDialog(
                             shell.window,
                             "删除搜索服务",
@@ -188,12 +227,12 @@ class ProvidersPage(private val shell: AppShell) {
                         ) {
                             if (vm.deleteSearchProvider(sp.id)) vm.back()
                         }
-                    }.apply { addCssClass("flat") })
-                },
-            )
-            list.append(card)
+                    }.apply { addCssClass("flat") },
+                )
+            }
+            list.append(row)
         }
-        body.append(scrolled(list).apply { setVexpand(true) })
+        body.append(list)
     }
 
     private fun renderPluginCategory(st: AppUiState, pluginId: String, categoryId: String) {
@@ -203,29 +242,39 @@ class ProvidersPage(private val shell: AppShell) {
             body.append(label("插件分类不可用。", "dim-label"))
             return
         }
-        body.append(label(cat.title, "heading").alignStart())
-        if (cat.subtitle.isNotBlank()) body.append(label(cat.subtitle, "caption").dim().alignStart())
-        if (cat.description.isNotBlank()) body.append(label(cat.description, "dim-label", wrap = true))
-        val list = vbox(6)
+        body.append(
+            sectionHeader(
+                cat.title,
+                cat.subtitle.ifBlank { cat.description }.ifBlank { "由插件 ${info.manifest.name} 提供的扩展分类" },
+            ),
+        )
+        val list = boxedList()
         if (cat.entries.isEmpty()) {
-            list.append(label("该分类暂无条目。", "dim-label"))
+            list.append(ActionRow().apply {
+                setTitle("该分类暂无条目")
+                setSubtitle("插件没有声明可执行条目。")
+            })
         }
         cat.entries.forEach { entry ->
-            val row = hbox(8).apply {
-                addCssClass("card")
-                margins(start = 10, end = 10, top = 8, bottom = 8)
-                val text = vbox(1).apply {
-                    setHexpand(true)
-                    append(label((entry.badge.takeIf { it.isNotBlank() }?.let { "[$it] " } ?: "") + entry.title, "heading").alignStart())
-                    if (entry.subtitle.isNotBlank()) append(label(entry.subtitle, "caption").dim().alignStart())
-                    if (entry.description.isNotBlank()) append(label(entry.description, "dim-label", wrap = true).alignStart())
+            val row = ActionRow().apply {
+                setTitle((entry.badge.takeIf { it.isNotBlank() }?.let { "[$it] " } ?: "") + entry.title)
+                setSubtitleLines(3)
+                val sub = buildString {
+                    if (entry.subtitle.isNotBlank()) append(entry.subtitle)
+                    if (entry.description.isNotBlank()) {
+                        if (isNotEmpty()) append(" — ")
+                        append(entry.description)
+                    }
                 }
-                append(text)
-                append(button("执行") { vm.runPluginCategoryEntry(pluginId, categoryId, entry.id) })
+                if (sub.isNotBlank()) setSubtitle(sub)
+                addSuffix(
+                    button("执行") { vm.runPluginCategoryEntry(pluginId, categoryId, entry.id) }
+                        .apply { addCssClass("flat") },
+                )
             }
             list.append(row)
         }
-        body.append(scrolled(list).apply { setVexpand(true) })
+        body.append(list)
     }
 }
 
@@ -260,9 +309,18 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
         ?: return PageInstance(errorPage("提供商不存在", "找不到 id=$providerId 的提供商"))
     var models = original.models.toMutableList()
 
-    val nameEntry = entry(original.name, "提供商名称")
-    val baseUrlEntry = entry(original.baseUrl, "https://api.example.com/v1")
-    val apiKeyEntry = entry("", "API Key", password = true)
+    val nameRow = EntryRow().apply {
+        setTitle("名称")
+        setText(original.name)
+    }
+    val baseUrlRow = EntryRow().apply {
+        setTitle("Base URL")
+        setText(original.baseUrl)
+    }
+    val apiKeyEntry = entry("", "留空表示不修改", password = true).apply {
+        setSizeRequest(260, -1)
+        setValign(Align.CENTER)
+    }
     // 异步读取 Key（可能触发 GTK 主密码弹窗），避免在 GTK 主线程阻塞
     scope.launch(Dispatchers.IO) {
         val k = runCatching { vm.apiKey(providerId) }.getOrDefault("")
@@ -270,34 +328,37 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
             Ui.onMain { if (apiKeyEntry.text.isNullOrBlank()) apiKeyEntry.setText(k) }
         }
     }
-    val headersArea = textArea(headersToText(original.headers), height = 76, monospace = true, wrap = false)
-    val enabledSwitch = Switch().apply { setActive(original.enabled) }
-    val protoList = StringList(arrayOf("OpenAI Chat", "OpenAI Responses", "Anthropic Messages"))
-    val protoDrop = DropDown().apply {
-        setModel(protoList)
+    val protoRow = ComboRow().apply {
+        setTitle("协议")
+        setModel(StringList(arrayOf("OpenAI Chat", "OpenAI Responses", "Anthropic Messages")))
         setSelected(ApiProtocol.values().indexOf(original.protocol).coerceAtLeast(0))
     }
-    val modelsBox = vbox(6)
-    val titleLabel = label("编辑提供商", "title-3")
+    val headersArea = textArea(headersToText(original.headers), height = 76, monospace = true, wrap = false)
+    val enabledRow = SwitchRow().apply {
+        setTitle("启用该提供商")
+        setSubtitle("停用后不会出现在模型选择中")
+        setActive(original.enabled)
+    }
 
-    fun currentProtocol(): ApiProtocol = ApiProtocol.values().getOrElse(protoDrop.getSelected()) { ApiProtocol.OPENAI_CHAT }
+    fun currentProtocol(): ApiProtocol =
+        ApiProtocol.values().getOrElse(protoRow.getSelected()) { ApiProtocol.OPENAI_CHAT }
 
+    val modelsList = ListBox().apply {
+        addCssClass("boxed-list")
+        setSelectionMode(SelectionMode.NONE)
+        setHexpand(true)
+    }
     fun renderModels() {
-        modelsBox.clearChildren()
-        modelsBox.append(
-            hbox(6).apply {
-                append(label("模型（${models.size}）", "heading").apply { setHexpand(true) })
-                append(button("＋添加模型") {
-                    showModelEditDialog(shell, null) { m ->
-                        models = models.filterNot { it.id == m.id }.toMutableList()
-                        models.add(m)
-                        renderModels()
-                    }
-                })
-            },
-        )
+        while (true) {
+            val row = modelsList.getRowAtIndex(0) ?: break
+            modelsList.remove(row)
+        }
         if (models.isEmpty()) {
-            modelsBox.append(label("还没有模型，可手动添加或从接口拉取。", "dim-label", wrap = true))
+            modelsList.append(ActionRow().apply {
+                setTitle("还没有模型")
+                setSubtitle("可手动添加，或从接口拉取模型列表。")
+                setSubtitleLines(2)
+            })
         }
         models.forEach { m ->
             val flags = buildList {
@@ -309,33 +370,41 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
                 if (m.contextWindow != null) add("窗口 ${m.contextWindow}")
                 if (m.maxOutput != null) add("输出 ${m.maxOutput}")
             }.joinToString(" · ")
-            val card = hbox(8).apply {
-                addCssClass("card")
-                margins(start = 10, end = 10, top = 6, bottom = 6)
-                val info = vbox(1).apply {
-                    setHexpand(true)
-                    append(label(m.displayName, "heading").alignStart())
-                    append(label("id: ${m.id}" + if (flags.isNotEmpty()) " · $flags" else "", "caption").dim().alignStart())
-                }
-                append(info)
-                append(button("编辑") {
+            val row = ActionRow().apply {
+                setTitle(m.displayName.ifBlank { m.id })
+                setSubtitleLines(2)
+                setSubtitle("id: ${m.id}" + if (flags.isNotEmpty()) "\n$flags" else "")
+                addSuffix(button("编辑") {
                     showModelEditDialog(shell, m) { updated ->
                         models = models.map { if (it.id == m.id) updated else it }.toMutableList()
                         renderModels()
                     }
-                })
-                append(button("删除") {
+                }.apply { addCssClass("flat") })
+                addSuffix(button("删除") {
                     models.removeAll { it.id == m.id }
                     renderModels()
                 }.apply { addCssClass("flat") })
             }
-            modelsBox.append(card)
+            modelsList.append(row)
         }
     }
 
+    val modelsGroup = PreferencesGroup().apply {
+        setTitle("模型")
+        setHeaderSuffix(button("＋ 添加模型") {
+            showModelEditDialog(shell, null) { m ->
+                models = models.filterNot { it.id == m.id }.toMutableList()
+                models.add(m)
+                renderModels()
+            }
+        })
+    }
+    modelsGroup.add(modelsList)
+
+
     fun save() {
-        val name = nameEntry.text.orEmpty().trim()
-        val baseUrl = baseUrlEntry.text.orEmpty().trim()
+        val name = nameRow.getText().orEmpty().trim()
+        val baseUrl = baseUrlRow.getText().orEmpty().trim()
         if (name.isBlank()) {
             shell.toast("请填写提供商名称")
             return
@@ -356,7 +425,7 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
                 baseUrl = baseUrl,
                 headers = headers,
                 models = models.toList(),
-                enabled = enabledSwitch.getActive(),
+                enabled = enabledRow.getActive(),
             ),
             apiKeyEntry.text.orEmpty(),
         )
@@ -370,7 +439,7 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
             shell.toast("自定义请求头 JSON 格式错误")
             return
         }
-        val baseUrl = baseUrlEntry.text.orEmpty().trim()
+        val baseUrl = baseUrlRow.getText().orEmpty().trim()
         if (baseUrl.isBlank()) {
             shell.toast("请填写 Base URL")
             return
@@ -388,147 +457,220 @@ fun createProviderEditPage(shell: AppShell, providerId: String): PageInstance {
         }
     }
 
+    val basicGroup = PreferencesGroup().apply {
+        setTitle("基本信息")
+        add(nameRow)
+        add(baseUrlRow)
+        add(ActionRow().apply {
+            setTitle("API Key")
+            setSubtitle("已保存的 Key 不会显示；留空表示不修改")
+            addSuffix(apiKeyEntry)
+        })
+        add(protoRow)
+        add(enabledRow)
+    }
+    val headersGroup = PreferencesGroup().apply {
+        setTitle("自定义请求头")
+        setDescription("可选，JSON 对象（值必须为字符串），随每个请求附加")
+        add(textAreaScrolled(headersArea, 76).apply {
+            margins(start = 12, end = 12, top = 6, bottom = 12)
+        })
+    }
+    val actionsGroup = PreferencesGroup().apply {
+        setTitle("连接测试")
+        add(ActionRow().apply {
+            setTitle("测试连接 / 拉取模型")
+            setSubtitle("使用当前填写的 Base URL、协议与 API Key")
+            addSuffix(hbox(6).apply {
+                append(button("测试连接") {
+                    fetch { list -> shell.toast("连接成功：获取到 ${list.size} 个模型") }
+                })
+                append(button("拉取模型") {
+                    fetch { list ->
+                        showPullModelsDialog(shell, list) { newModels ->
+                            newModels.forEach { nm -> if (models.none { it.id == nm.id }) models.add(nm) }
+                            renderModels()
+                        }
+                    }
+                })
+            })
+        })
+    }
+
+    val prefs = PreferencesPage().apply {
+        setHexpand(true)
+        setVexpand(true)
+        add(basicGroup)
+        add(actionsGroup)
+        add(headersGroup)
+        add(modelsGroup)
+        if (original.pluginId.isBlank()) {
+            add(PreferencesGroup().apply {
+                setTitle("危险操作")
+                add(ActionRow().apply {
+                    setTitle("删除该提供商")
+                    setSubtitle("同时删除其 API Key 配置，无法恢复")
+                    addSuffix(button("删除", "destructive-action") {
+                        confirmDialog(
+                            shell.window,
+                            "删除提供商",
+                            "将删除提供商「${original.name}」及其 API Key 配置。",
+                            confirmLabel = "删除",
+                            destructive = true,
+                        ) { vm.deleteProvider(providerId) }
+                    })
+                })
+            })
+        }
+    }
+
+    renderModels()
     val toolbar = ToolbarView()
     val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
-        setTitleWidget(titleLabel)
+        setTitleWidget(label("编辑提供商", "title"))
         packEnd(button("保存", "suggested-action") { save() })
     }
     toolbar.addTopBar(header)
-
-    renderModels()
-    val content = vbox(10).apply {
-        margins(start = 14, end = 14, top = 10, bottom = 24)
-    }
-    content.append(label("基本信息", "heading").alignStart())
-    content.append(fieldRow("名称", nameEntry))
-    content.append(fieldRow("Base URL", baseUrlEntry))
-    content.append(fieldRow("API Key", apiKeyEntry))
-    content.append(label("协议", "caption").dim().alignStart())
-    content.append(protoDrop)
-    content.append(label("自定义请求头（JSON，可留空）", "caption").dim().alignStart())
-    content.append(textAreaScrolled(headersArea, 76))
-    content.append(
-        hbox(8).apply {
-            setHexpand(true)
-            append(label("启用该提供商", wrap = true).apply { setHexpand(true) })
-            append(enabledSwitch)
-        },
-    )
-    content.append(
-        hbox(8).apply {
-            append(button("测试连接") { fetch { list -> shell.toast("连接成功：获取到 ${list.size} 个模型") } })
-            append(button("拉取模型") { fetch { list -> showPullModelsDialog(shell, list) { newModels ->
-                newModels.forEach { nm -> if (models.none { it.id == nm.id }) models.add(nm) }
-                renderModels()
-            } } })
-        },
-    )
-    content.append(label("模型", "heading").margins(top = 6).alignStart())
-    content.append(modelsBox)
-    if (original.pluginId.isBlank()) {
-        content.append(label("危险操作", "heading").margins(top = 10).alignStart())
-        content.append(button("删除该提供商", "destructive-action") {
-            confirmDialog(
-                shell.window,
-                "删除提供商",
-                "将删除提供商「${original.name}」及其 API Key 配置。",
-                confirmLabel = "删除",
-                destructive = true,
-            ) { vm.deleteProvider(providerId) }
-        }.apply { setHalign(Align.START) })
-    }
-    toolbar.setContent(scrolled(content).apply { setVexpand(true) })
+    toolbar.setContent(prefs)
     return PageInstance(toolbar)
-}
-
-private fun fieldRow(title: String, field: Widget): Widget = vbox(3).apply {
-    append(label(title, "caption").dim().alignStart())
-    append(field)
 }
 
 private fun showModelEditDialog(shell: AppShell, existing: ModelConfig?, onSave: (ModelConfig) -> Unit) {
     val m = existing ?: ModelConfig(id = "")
-    val content = vbox(8).apply { margins(start = 16, end = 16, top = 12, bottom = 16) }
-    val idEntry = entry(m.id, "请求中的 model 字段")
-    val nameEntry = entry(m.name, "显示名称（可留空）")
-    val vision = CheckButton().apply { setLabel("图片输入"); setActive(m.vision) }
-    val pdf = CheckButton().apply { setLabel("PDF 输入"); setActive(m.pdf) }
-    val audio = CheckButton().apply { setLabel("音频输入"); setActive(m.audio) }
-    val video = CheckButton().apply { setLabel("视频输入"); setActive(m.video) }
-    val reasoning = CheckButton().apply { setLabel("推理 / 思考模型"); setActive(m.reasoning) }
-    val ctxEntry = entry(m.contextWindow?.toString().orEmpty(), "如 128000（可留空使用默认）")
-    val maxOutEntry = entry(m.maxOutput?.toString().orEmpty(), "如 8192（可留空使用默认）")
+    val idRow = EntryRow().apply { setTitle("模型 ID"); setText(m.id) }
+    val nameRow = EntryRow().apply { setTitle("显示名称"); setText(m.name) }
+    val ctxRow = EntryRow().apply {
+        setTitle("上下文窗口")
+        setText(m.contextWindow?.toString().orEmpty())
+        setShowApplyButton(false)
+    }
+    val maxOutRow = EntryRow().apply {
+        setTitle("最大输出")
+        setText(m.maxOutput?.toString().orEmpty())
+        setShowApplyButton(false)
+    }
+    fun capabilityRow(title: String, subtitle: String, active: Boolean): SwitchRow =
+        SwitchRow().apply {
+            setTitle(title)
+            setSubtitle(subtitle)
+            setActive(active)
+        }
+    val vision = capabilityRow("图片输入", "允许发送图片附件", m.vision)
+    val pdf = capabilityRow("PDF 输入", "允许发送 PDF 附件", m.pdf)
+    val audio = capabilityRow("音频输入", "允许发送 WAV / MP3 附件", m.audio)
+    val video = capabilityRow("视频输入", "允许发送 MP4 附件", m.video)
+    val reasoning = capabilityRow("推理 / 思考模型", "展示模型返回的思考过程", m.reasoning)
     val paramsArea = textArea(m.params.ifBlank { "{}" }, height = 90, monospace = true, wrap = false)
-    content.append(fieldRow("模型 ID", idEntry))
-    content.append(fieldRow("显示名称", nameEntry))
-    content.append(label("能力", "caption").dim().alignStart())
-    listOf(vision, pdf, audio, video, reasoning).forEach { content.append(it) }
-    content.append(fieldRow("上下文窗口", ctxEntry))
-    content.append(fieldRow("最大输出", maxOutEntry))
-    content.append(label("默认参数 JSON（原样合并进请求体）", "caption").dim().alignStart())
-    content.append(textAreaScrolled(paramsArea, 90))
-    lateinit var dialog: Dialog
-    content.append(
-        hbox(8).apply {
-            setHalign(Align.END)
-            append(button("取消") { dialog.close() })
-            append(button("保存", "suggested-action") {
-                val id = idEntry.text.orEmpty().trim()
-                if (id.isBlank()) {
-                    shell.toast("模型 ID 不能为空")
-                    return@button
-                }
-                val paramsText = paramsArea.text().trim().ifBlank { "{}" }
-                if (runCatching { Json.parseToJsonElement(paramsText) }.isFailure) {
-                    shell.toast("默认参数必须是合法 JSON")
-                    return@button
-                }
-                onSave(
-                    m.copy(
-                        id = id,
-                        name = nameEntry.text.orEmpty().trim(),
-                        vision = vision.getActive(),
-                        pdf = pdf.getActive(),
-                        audio = audio.getActive(),
-                        video = video.getActive(),
-                        reasoning = reasoning.getActive(),
-                        contextWindow = ctxEntry.text.orEmpty().trim().toIntOrNull(),
-                        maxOutput = maxOutEntry.text.orEmpty().trim().toIntOrNull(),
-                        params = paramsText,
-                    ),
-                )
-                dialog.close()
+
+    val page = PreferencesPage().apply {
+        setHexpand(true)
+        setVexpand(true)
+        add(PreferencesGroup().apply {
+            setTitle("模型信息")
+            setDescription("模型 ID 会原样发送到接口；上下文窗口与最大输出留空使用默认值")
+            add(idRow)
+            add(nameRow)
+            add(ctxRow)
+            add(maxOutRow)
+        })
+        add(PreferencesGroup().apply {
+            setTitle("能力")
+            add(vision)
+            add(pdf)
+            add(audio)
+            add(video)
+            add(reasoning)
+        })
+        add(PreferencesGroup().apply {
+            setTitle("默认参数 JSON")
+            setDescription("原样合并进请求体，可选")
+            add(textAreaScrolled(paramsArea, 90).apply {
+                margins(start = 12, end = 12, top = 6, bottom = 12)
             })
-        },
-    )
-    dialog = showDialog(shell.window, if (existing == null) "添加模型" else "编辑模型", content, 600, 640)
+        })
+    }
+    lateinit var dialog: Dialog
+    val root = vbox(0).apply {
+        setHexpand(true)
+        setVexpand(true)
+        append(page.apply { setVexpand(true) })
+        append(
+            hbox(8).apply {
+                setHalign(Align.END)
+                margins(start = 16, end = 16, top = 8, bottom = 12)
+                append(button("取消") { dialog.close() })
+                append(button("保存", "suggested-action") {
+                    val id = idRow.getText().orEmpty().trim()
+                    if (id.isBlank()) {
+                        shell.toast("模型 ID 不能为空")
+                        return@button
+                    }
+                    val paramsText = paramsArea.text().trim().ifBlank { "{}" }
+                    if (runCatching { Json.parseToJsonElement(paramsText) }.isFailure) {
+                        shell.toast("默认参数必须是合法 JSON")
+                        return@button
+                    }
+                    onSave(
+                        m.copy(
+                            id = id,
+                            name = nameRow.getText().orEmpty().trim(),
+                            vision = vision.getActive(),
+                            pdf = pdf.getActive(),
+                            audio = audio.getActive(),
+                            video = video.getActive(),
+                            reasoning = reasoning.getActive(),
+                            contextWindow = ctxRow.getText().orEmpty().trim().toIntOrNull(),
+                            maxOutput = maxOutRow.getText().orEmpty().trim().toIntOrNull(),
+                            params = paramsText,
+                        ),
+                    )
+                    dialog.close()
+                })
+            },
+        )
+    }
+    dialog = showDialog(shell.window, if (existing == null) "添加模型" else "编辑模型", root, 620, 680)
 }
 
 private fun showPullModelsDialog(shell: AppShell, ids: List<String>, onAdd: (List<ModelConfig>) -> Unit) {
-    val content = vbox(8).apply { margins(start = 16, end = 16, top = 12, bottom = 16) }
-    val checks = ArrayList<Pair<String, CheckButton>>()
-    val list = vbox(4)
-    ids.forEach { id ->
-        val cb = CheckButton().apply { setLabel(id) }
-        checks.add(id to cb)
-        list.append(cb)
+    val checks = ArrayList<Pair<String, SwitchRow>>()
+    val group = PreferencesGroup().apply {
+        setTitle("可添加的模型")
+        setDescription("从接口拉取到 ${ids.size} 个模型，打开开关以选择要添加的项")
     }
-    content.append(label("从接口拉取到 ${ids.size} 个模型，勾选要添加的模型：", wrap = true))
-    content.append(scrolled(list).apply { setVexpand(true) })
+    ids.forEach { id ->
+        val row = SwitchRow().apply {
+            setTitle(id)
+            setActive(false)
+        }
+        checks.add(id to row)
+        group.add(row)
+    }
+    val page = PreferencesPage().apply {
+        setHexpand(true)
+        setVexpand(true)
+        add(group)
+    }
     lateinit var dialog: Dialog
-    content.append(
-        hbox(8).apply {
-            setHalign(Align.END)
-            append(button("取消") { dialog.close() })
-            append(button("添加所选", "suggested-action") {
-                val picked = checks.filter { (_, cb) -> cb.getActive() }.map { (id, _) -> ModelConfig(id = id, name = id) }
-                onAdd(picked)
-                dialog.close()
-            })
-        },
-    )
-    dialog = showDialog(shell.window, "拉取模型", content, 560, 560)
+    val root = vbox(0).apply {
+        setHexpand(true)
+        setVexpand(true)
+        append(page.apply { setVexpand(true) })
+        append(
+            hbox(8).apply {
+                setHalign(Align.END)
+                margins(start = 16, end = 16, top = 8, bottom = 12)
+                append(button("取消") { dialog.close() })
+                append(button("添加所选", "suggested-action") {
+                    val picked = checks.filter { (_, row) -> row.getActive() }
+                        .map { (id, _) -> ModelConfig(id = id, name = id) }
+                    onAdd(picked)
+                    dialog.close()
+                })
+            },
+        )
+    }
+    dialog = showDialog(shell.window, "拉取模型", root, 560, 580)
 }
 
 // ---------------- 搜索服务编辑页 ----------------
@@ -538,9 +680,18 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
     val scope = shell.scope
     val original = vm.state.value.searchProviders.firstOrNull { it.id == searchId }
         ?: return PageInstance(errorPage("搜索服务不存在", "找不到 id=$searchId 的搜索服务"))
-    val nameEntry = entry(original.name, "名称")
-    val baseUrlEntry = entry(original.baseUrl, "搜索端点 URL")
-    val apiKeyEntry = entry("", "API Key", password = true)
+    val nameRow = EntryRow().apply {
+        setTitle("名称")
+        setText(original.name)
+    }
+    val baseUrlRow = EntryRow().apply {
+        setTitle("搜索端点 URL")
+        setText(original.baseUrl)
+    }
+    val apiKeyEntry = entry("", "留空表示不修改", password = true).apply {
+        setSizeRequest(260, -1)
+        setValign(Align.CENTER)
+    }
     scope.launch(Dispatchers.IO) {
         val k = runCatching { vm.ownSearchKey(searchId) }.getOrDefault("")
         if (k.isNotEmpty()) {
@@ -548,13 +699,17 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
         }
     }
     val paramsArea = textArea(original.params.ifBlank { "{}" }, height = 80, monospace = true, wrap = false)
-    val maxResults = org.gnome.gtk.SpinButton(org.gnome.gtk.Adjustment(original.maxResults.toDouble(), 1.0, 20.0, 1.0, 5.0, 0.0), 1.0, 0).apply {
+    val maxResults = org.gnome.gtk.SpinButton(
+        org.gnome.gtk.Adjustment(original.maxResults.toDouble(), 1.0, 20.0, 1.0, 5.0, 0.0), 1.0, 0,
+    ).apply {
         setNumeric(true)
+        setValign(Align.CENTER)
+        setSizeRequest(96, -1)
     }
 
     fun draft(): SearchProviderConfig = original.copy(
-        name = nameEntry.text.orEmpty().trim(),
-        baseUrl = baseUrlEntry.text.orEmpty().trim(),
+        name = nameRow.getText().orEmpty().trim(),
+        baseUrl = baseUrlRow.getText().orEmpty().trim(),
         maxResults = maxResults.getValueAsInt().coerceIn(1, 20),
         params = paramsArea.text().trim().ifBlank { "{}" },
     )
@@ -578,24 +733,35 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
         vm.back()
     }
 
-    val header = HeaderBar().apply {
-        packStart(iconButton("go-previous-symbolic", "返回") { vm.back() })
-        setTitleWidget(label("编辑搜索服务", "title-3"))
-        packEnd(button("保存", "suggested-action") { save() })
+    val basicGroup = PreferencesGroup().apply {
+        setTitle("搜索服务")
+        setDescription("类型：${original.kind.label}")
+        add(nameRow)
+        add(baseUrlRow)
+        add(ActionRow().apply {
+            setTitle("API Key")
+            setSubtitle("已保存的 Key 不会显示；留空表示不修改")
+            addSuffix(apiKeyEntry)
+        })
+        add(ActionRow().apply {
+            setTitle("每次返回条数")
+            setSubtitle("范围 1–20")
+            addSuffix(maxResults)
+        })
     }
-    val toolbar = ToolbarView()
-    toolbar.addTopBar(header)
-    val content = vbox(10).apply { margins(start = 14, end = 14, top = 10, bottom = 24) }
-    content.append(label("类型：${original.kind.label}", "caption").dim().alignStart())
-    content.append(fieldRow("名称", nameEntry))
-    content.append(fieldRow("搜索端点 URL", baseUrlEntry))
-    content.append(fieldRow("API Key", apiKeyEntry))
-    content.append(fieldRow("每次返回条数（1–20）", maxResults))
-    content.append(label("其他请求参数（JSON，可留空）", "caption").dim().alignStart())
-    content.append(textAreaScrolled(paramsArea, 80))
-    content.append(
-        hbox(8).apply {
-            append(button("测试搜索") {
+    val paramsGroup = PreferencesGroup().apply {
+        setTitle("其他请求参数")
+        setDescription("可选，JSON 对象，原样合并进请求体")
+        add(textAreaScrolled(paramsArea, 80).apply {
+            margins(start = 12, end = 12, top = 6, bottom = 12)
+        })
+    }
+    val actionsGroup = PreferencesGroup().apply {
+        setTitle("操作")
+        add(ActionRow().apply {
+            setTitle("测试搜索")
+            setSubtitle("使用当前填写的端点与 Key 执行一次测试查询")
+            addSuffix(button("测试搜索") {
                 val d = draft()
                 if (d.baseUrl.isBlank()) {
                     shell.toast("请填写搜索端点 URL")
@@ -607,7 +773,11 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
                     Ui.onMain { showSearchTestResult(shell, res) }
                 }
             })
-            append(button("删除该搜索服务", "destructive-action") {
+        })
+        add(ActionRow().apply {
+            setTitle("删除该搜索服务")
+            setSubtitle("同时删除其 API Key，无法恢复")
+            addSuffix(button("删除", "destructive-action") {
                 if (original.kind == SearchProviderKind.DEEPSEEK && original.id == "search_deepseek") {
                     shell.toast("内置搜索服务建议保留")
                 }
@@ -621,9 +791,22 @@ fun createSearchProviderEditPage(shell: AppShell, searchId: String): PageInstanc
                     if (vm.deleteSearchProvider(searchId)) vm.back()
                 }
             })
-        },
-    )
-    toolbar.setContent(scrolled(content).apply { setVexpand(true) })
+        })
+    }
+    val prefs = PreferencesPage().apply {
+        setHexpand(true)
+        setVexpand(true)
+        add(basicGroup)
+        add(paramsGroup)
+        add(actionsGroup)
+    }
+    val header = HeaderBar().apply {
+        setTitleWidget(label("编辑搜索服务", "title"))
+        packEnd(button("保存", "suggested-action") { save() })
+    }
+    val toolbar = ToolbarView()
+    toolbar.addTopBar(header)
+    toolbar.setContent(prefs)
     return PageInstance(toolbar)
 }
 
