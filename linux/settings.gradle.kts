@@ -14,3 +14,4 @@ rootProject.name = "AICT-Linux"
 include(":core")
 include(":plugin-sdk")
 include(":platform-linux")
+include(":app-gtk")
