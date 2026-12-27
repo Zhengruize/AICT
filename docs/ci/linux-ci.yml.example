@@ -18,8 +18,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
@@ -39,7 +39,7 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
           xvfb-run -a ./linux/app-gtk/build/install/app-gtk/bin/app-gtk --smoke
       - run: ./gradlew -p linux --no-daemon :app-gtk:packageLinux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: aict-linux-packages
           path: |
