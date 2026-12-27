@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 rootProject.name = "AICT-Linux"
 include(":core")
 include(":plugin-sdk")
+include(":platform-linux")
